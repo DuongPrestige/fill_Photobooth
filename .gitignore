@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Generated at runtime
+output/
+frames_cache.json
+
+# Local tooling
+.claude/

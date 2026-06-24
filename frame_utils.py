@@ -1,0 +1,227 @@
+"""
+frame_utils.py — Pure logic for photobooth-strip compositing (no Qt widgets).
+
+A photobooth frame is a PNG with several transparent rectangular "windows"
+stacked vertically. Photos are drawn BEHIND the frame and show through those
+windows; the frame (opaque borders/branding) is painted on top.
+
+Public API:
+    detect_windows(path)                       -> list[(x0,y0,x1,y1)]  (top->bottom)
+    cover_fit(pw, ph, ww, wh)                  -> (scale, off_x, off_y)
+    compose_strip(frame_img, windows, slots, fmt) -> QImage
+    load_image(path)                           -> QImage (ARGB32) or None
+"""
+import os
+import sys
+import json
+
+from PyQt6.QtCore import Qt, QRectF, QPointF, QSizeF
+from PyQt6.QtGui import QImage, QPainter
+
+
+# ──────────────────────────────────────────────
+# Window detection (transparency-profile bands)
+# ──────────────────────────────────────────────
+_ALPHA_TH = 16          # alpha <= this counts as "transparent"
+_ROW_FRAC = 0.30        # row is a window-row if >30% of sampled px transparent
+_COL_FRAC = 0.30
+_MIN_BAND_FRAC = 0.03   # ignore bands shorter than 3% of height
+
+if getattr(sys, "frozen", False):
+    _BASE = os.path.dirname(sys.executable)
+else:
+    _BASE = os.path.dirname(os.path.abspath(__file__))
+_CACHE_FILE = os.path.join(_BASE, "frames_cache.json")
+_mem_cache: dict = {}      # filename -> {"mtime":..., "windows":[...]}
+_cache_loaded = False
+
+
+def _load_cache():
+    global _cache_loaded, _mem_cache
+    if _cache_loaded:
+        return
+    _cache_loaded = True
+    try:
+        with open(_CACHE_FILE, "r", encoding="utf-8") as f:
+            _mem_cache = json.load(f)
+    except Exception:
+        _mem_cache = {}
+
+
+def _save_cache():
+    try:
+        with open(_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(_mem_cache, f)
+    except Exception:
+        pass
+
+
+def detect_windows(path: str) -> list[tuple[int, int, int, int]]:
+    """
+    Detect transparent rectangular windows in a frame PNG.
+    Returns list of (x0, y0, x1, y1) sorted top->bottom. Results are cached
+    on disk keyed by filename + mtime.
+    """
+    _load_cache()
+    key = os.path.basename(path)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0
+
+    cached = _mem_cache.get(key)
+    if cached and abs(cached.get("mtime", -1) - mtime) < 1e-6:
+        return [tuple(w) for w in cached["windows"]]
+
+    windows = _detect_windows_impl(path)
+    _mem_cache[key] = {"mtime": mtime, "windows": windows}
+    _save_cache()
+    return [tuple(w) for w in windows]
+
+
+def _detect_windows_impl(path: str) -> list[list[int]]:
+    img = QImage(path)
+    if img.isNull():
+        return []
+    img = img.convertToFormat(QImage.Format.Format_ARGB32)
+    W, H = img.width(), img.height()
+    if W == 0 or H == 0:
+        return []
+
+    # If the image has no alpha variation at all, treat as no windows.
+    # Sample columns / rows for speed on large frames.
+    xs = list(range(0, W, max(1, W // 120)))
+
+    def alpha(x, y):
+        return img.pixelColor(x, y).alpha()
+
+    # Per-row transparent fraction
+    row_is_win = [False] * H
+    for y in range(H):
+        t = 0
+        for x in xs:
+            if alpha(x, y) <= _ALPHA_TH:
+                t += 1
+        if t / len(xs) > _ROW_FRAC:
+            row_is_win[y] = True
+
+    # Group contiguous window-rows into vertical bands
+    bands = []
+    start = None
+    min_band = H * _MIN_BAND_FRAC
+    for y in range(H):
+        if row_is_win[y]:
+            if start is None:
+                start = y
+        else:
+            if start is not None:
+                if y - start > min_band:
+                    bands.append((start, y))
+                start = None
+    if start is not None and H - start > min_band:
+        bands.append((start, H))
+
+    # For each band, find horizontal extent via column transparency
+    windows = []
+    for (y0, y1) in bands:
+        ys = list(range(y0, y1, max(1, (y1 - y0) // 60)))
+        left = None
+        right = None
+        for x in range(W):
+            t = 0
+            for y in ys:
+                if alpha(x, y) <= _ALPHA_TH:
+                    t += 1
+            if t / len(ys) > _COL_FRAC:
+                if left is None:
+                    left = x
+                right = x
+        if left is not None and right is not None and right > left:
+            windows.append([left, y0, right, y1])
+
+    windows.sort(key=lambda w: w[1])
+    return windows
+
+
+# ──────────────────────────────────────────────
+# Cover-fit transform
+# ──────────────────────────────────────────────
+def cover_fit(pw: int, ph: int, ww: float, wh: float) -> tuple[float, float, float]:
+    """
+    Compute the base 'cover' transform that fills a window (ww x wh) with a
+    photo (pw x ph), cropping overflow, centered.
+    Returns (scale, off_x, off_y) where off is the photo's top-left relative
+    to the window's top-left (window-local coords).
+    """
+    if pw <= 0 or ph <= 0:
+        return 1.0, 0.0, 0.0
+    scale = max(ww / pw, wh / ph)
+    sw = pw * scale
+    sh = ph * scale
+    off_x = (ww - sw) / 2.0
+    off_y = (wh - sh) / 2.0
+    return scale, off_x, off_y
+
+
+# ──────────────────────────────────────────────
+# Compositing
+# ──────────────────────────────────────────────
+def load_image(path: str) -> QImage | None:
+    img = QImage(path)
+    if img.isNull():
+        return None
+    return img.convertToFormat(QImage.Format.Format_ARGB32)
+
+
+def compose_strip(frame_img: QImage,
+                  windows: list,
+                  slots: list,
+                  fmt: str = "PNG") -> QImage:
+    """
+    Render photos behind the frame, clipped per-window, frame on top.
+
+    frame_img : ARGB32 QImage of the frame.
+    windows   : list of (x0,y0,x1,y1) in frame pixel coords.
+    slots     : list parallel to windows; each is either None or a dict:
+                { "image": QImage, "zoom": float, "dx": float, "dy": float }
+                where zoom multiplies the cover scale and (dx,dy) shift the
+                photo in frame pixels.
+    fmt       : "PNG" (transparent bg) or "JPG" (white bg).
+    """
+    out_w, out_h = frame_img.width(), frame_img.height()
+    fmt_flag = QImage.Format.Format_ARGB32 if fmt == "PNG" else QImage.Format.Format_RGB32
+    result = QImage(out_w, out_h, fmt_flag)
+    result.fill(Qt.GlobalColor.transparent if fmt == "PNG" else Qt.GlobalColor.white)
+
+    painter = QPainter(result)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing |
+        QPainter.RenderHint.SmoothPixmapTransform
+    )
+
+    for win, slot in zip(windows, slots):
+        if not slot or slot.get("image") is None:
+            continue
+        x0, y0, x1, y1 = win
+        ww, wh = x1 - x0, y1 - y0
+        photo = slot["image"]
+        pw, ph = photo.width(), photo.height()
+
+        base_scale, base_ox, base_oy = cover_fit(pw, ph, ww, wh)
+        scale = base_scale * slot.get("zoom", 1.0)
+        # recompute centering offset for the zoomed size, then add user shift
+        sw = pw * scale
+        sh = ph * scale
+        ox = (ww - sw) / 2.0 + slot.get("dx", 0.0)
+        oy = (wh - sh) / 2.0 + slot.get("dy", 0.0)
+
+        painter.save()
+        painter.setClipRect(QRectF(x0, y0, ww, wh))
+        dest = QRectF(QPointF(x0 + ox, y0 + oy), QSizeF(sw, sh))
+        painter.drawImage(dest, photo)
+        painter.restore()
+
+    # frame on top
+    painter.drawImage(QRectF(0, 0, out_w, out_h), frame_img)
+    painter.end()
+    return result

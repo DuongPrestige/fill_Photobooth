@@ -261,7 +261,8 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
 
 class FrameManager(QWidget):
     """Manage frames: import PNG, rename, delete, and edit fill regions."""
-    framesChanged = pyqtSignal()   # emitted when frames are added/removed
+    framesChanged = pyqtSignal()    # emitted when frames are added/removed
+    layoutChanged = pyqtSignal()    # emitted when a layout tag changes (no reload needed)
 
     def __init__(self):
         super().__init__()
@@ -310,6 +311,31 @@ class FrameManager(QWidget):
         rename.addWidget(self.name_edit, stretch=1)
         rename.addWidget(self.b_rename)
         lv.addLayout(rename)
+
+        layout_row = QHBoxLayout()
+        layout_lbl = QLabel("Loại khung:")
+        layout_lbl.setStyleSheet("color:#aaa; font-size:11px;")
+        layout_row.addWidget(layout_lbl)
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItem("— Chưa phân loại —", None)
+        for tag in m.LAYOUTS:
+            self.layout_combo.addItem(tag, tag)
+        self.layout_combo.setEnabled(False)
+        self.layout_combo.currentIndexChanged.connect(self._save_layout)
+        self.layout_combo.setStyleSheet(
+            "QComboBox { background:#2a2a2a; color:#ccc; border:1px solid #444;"
+            "padding:3px 6px; border-radius:4px; font-size:11px; }"
+            "QComboBox QAbstractItemView { background:#2a2a2a; color:#ccc; }"
+        )
+        layout_row.addWidget(self.layout_combo, stretch=1)
+        self.b_guess_layout = QPushButton("🔍 Tự đoán")
+        self.b_guess_layout.setEnabled(False)
+        self.b_guess_layout.setFixedHeight(26)
+        self.b_guess_layout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.b_guess_layout.clicked.connect(self._auto_guess_layout)
+        self.b_guess_layout.setStyleSheet(btn_style("#555"))
+        layout_row.addWidget(self.b_guess_layout)
+        lv.addLayout(layout_row)
 
         root.addWidget(left)
 
@@ -397,6 +423,14 @@ class FrameManager(QWidget):
         self.b_add.setEnabled(True)
         self.b_auto.setEnabled(True)
         self.b_save.setEnabled(True)
+        self.b_guess_layout.setEnabled(True)
+        # update layout combo without triggering _save_layout
+        self.layout_combo.blockSignals(True)
+        tag = m.get_layout(path)
+        idx = m.LAYOUTS.index(tag) + 1 if tag in m.LAYOUTS else 0
+        self.layout_combo.setCurrentIndex(idx)
+        self.layout_combo.blockSignals(False)
+        self.layout_combo.setEnabled(True)
 
     def _on_shapes_changed(self):
         n = len(self.canvas.shapes)
@@ -463,7 +497,8 @@ class FrameManager(QWidget):
         self.canvas.clear()
         self.name_edit.clear()
         for w in (self.name_edit, self.b_rename, self.b_delete,
-                  self.b_add, self.b_auto, self.b_save, self.b_del_region):
+                  self.b_add, self.b_auto, self.b_save, self.b_del_region,
+                  self.layout_combo, self.b_guess_layout):
             w.setEnabled(False)
         self.status.setText("")
         self.gallery.reload()
@@ -478,6 +513,28 @@ class FrameManager(QWidget):
             self.gallery._thumbs[self._current].setToolTip(
                 name or os.path.basename(self._current))
         QMessageBox.information(self, "Đã lưu", "Đã lưu tên khung.")
+
+    def _save_layout(self):
+        if not self._current:
+            return
+        tag = self.layout_combo.currentData()
+        m.set_layout(self._current, tag)
+        self.gallery.refresh_layout_tags()
+        self.layoutChanged.emit()   # lightweight: other galleries re-apply filter only
+
+    def _auto_guess_layout(self):
+        if not self._current or not self.canvas.shapes:
+            return
+        tag = m.guess_layout(self.canvas.shapes)
+        if tag is None:
+            self.status.setText(
+                f"{len(self.canvas.shapes)} vùng — không đoán được loại khung")
+            return
+        # set combo (triggers _save_layout via signal)
+        idx = m.LAYOUTS.index(tag) + 1 if tag in m.LAYOUTS else 0
+        self.layout_combo.setCurrentIndex(idx)
+        self.status.setText(
+            f"{len(self.canvas.shapes)} vùng → tự đoán: {tag}")
 
     # ── shortcuts dialog ─────────────────────────────────────────────────────────
     def _show_shortcuts(self):

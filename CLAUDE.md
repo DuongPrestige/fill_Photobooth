@@ -48,19 +48,21 @@ main.py                 Entry point: tạo QApplication, MainWindow, chạy even
 constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, ACCENT, GREEN, ZOOM_*, OV_*
 shapes.py               Shape + RectShape/EllipseShape/StarShape/PolygonShape, shape_from_any()
 models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
+                        LAYOUTS, get_layout(), set_layout(), guess_layout()
 frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), forget_cache()
 
 ui/
   __init__.py
   helpers.py            btn_style(), line_edit_style(), photo_thumb(), make_checkerboard()
   region_edit.py        RegionEditMixin ← state machine sửa vùng dùng chung; _SHAPE_ITEMS, _cls_for
-  frame_gallery.py      FrameThumb, FrameGallery (có reload())
-  strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix RegionEditMixin (toggle sửa vùng)
-  strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + region toolbar
+  frame_gallery.py      FrameThumb, FrameGallery (reload(), refresh_layout_tags(), chip filter)
+  strip_canvas.py       StripCanvas  ← canvas ghép ảnh + viewport zoom; mix RegionEditMixin
+  strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + nút ℹ phím tắt
   single_mode.py        SingleMode    ← ghép 1 PTB (+ nút Xóa khung)
   batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
-  frame_manager.py      FrameManager, RegionEditorCanvas ← quản lý khung (CRUD) + sửa vùng fill
-  main_window.py        MainWindow    ← switch 3 mode + fan-out reload gallery
+  frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung + sửa vùng + viewport zoom
+                        Signals: framesChanged, layoutChanged
+  main_window.py        MainWindow    ← switch 3 mode + fan-out reload/refresh gallery
 ```
 
 > ⚠️ `app.py.bak` là bản code GỘP cũ (monolith trước khi tách module). KHÔNG sửa,
@@ -76,7 +78,7 @@ shapes ────────────────────────�
 models          ← constants, frame_utils, shapes
 ui/helpers      ← (chỉ PyQt6)
 ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
-ui/frame_gallery ← constants, ui.helpers
+ui/frame_gallery ← constants, models, ui.helpers       ← models (cho layout filter)
 ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit
 ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas, ui.region_edit
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
@@ -109,12 +111,51 @@ PtbItem:
 > `bounds()`; clip khi compose dùng `clip_path()`. `compose_strip` nhận Shape qua
 > duck-typing (`hasattr(win,"bounds")`) nên vẫn đọc được tuple cũ (legacy cache).
 
-### Zoom invariant
+### Zoom ảnh trong ô (Photo zoom)
 
 `slot.zoom` là **multiplier trên cover scale**, không phải absolute scale.
 - `zoom=1.0` → ảnh vừa khít window (minimum, không lộ nền)
 - Slider 0..200 → zoom qua exponential mapping: `zoom = 2^(v/200 * log2(ZOOM_MAX))`
+- **Lăn chuột** (khi đã chọn ô có ảnh) → zoom ảnh trong ô (`×1.1` / `×0.9`)
 - Sau mọi thay đổi zoom/pan phải gọi `canvas.clamp_slot(idx)` để enforce bounds
+
+### Viewport zoom (Canvas navigation)
+
+Zoom/pan toàn bộ khung nhìn canvas — **KHÔNG** liên quan đến zoom ảnh trong ô.
+Có ở cả `StripCanvas` (ghép ảnh) và `RegionEditorCanvas` (FrameManager).
+
+**State (trong cả hai canvas):**
+```python
+_view_zoom: float = 1.0        # hệ số zoom canvas (0.5 – 6.0)
+_view_pan_x: float = 0.0       # pan offset tính bằng widget pixel
+_view_pan_y: float = 0.0
+_view_drag: QPoint | None      # tracking drag khi pan
+_space_held: bool = False      # Space đang giữ → kéo trái để pan
+```
+
+**Phím tắt:**
+| Thao tác | Tác dụng |
+|---|---|
+| `Ctrl + Lăn chuột` | Zoom canvas vào/ra (tâm = vị trí con trỏ) |
+| `Giữ Space + Kéo trái` | Pan canvas |
+| `Giữ chuột giữa + Kéo` | Pan canvas |
+| `Ctrl + Space` | Fit về vừa màn hình (`reset_view()`) |
+
+**Công thức zoom vào cursor:**
+```python
+factor = 1.15 or 1/1.15
+cx, cy = cursor_pos - widget_center
+_view_pan_x = cx + factor * (_view_pan_x - cx)
+_view_pan_y = cy + factor * (_view_pan_y - cy)
+_view_zoom *= factor
+```
+
+**Render:** `_scale = fit_scale * _view_zoom`. Canvas luôn tạo pixmap kích thước
+widget, vẽ strip vào offset `(_ox, _oy)`, rồi translate painter trước khi vẽ overlay
+→ `_widget_to_frame(pos)` vẫn đúng vì `_ox/_oy` đã tích hợp pan.
+
+**`_clamp_view_pan`**: khi `disp_w ≤ ww` → force `pan_x = 0`; khi `disp_w > ww` →
+clamp trong `±(disp_w - ww)/2` để strip không cuộn hoàn toàn ra ngoài màn hình.
 
 ### Fill region resolution (QUAN TRỌNG)
 
@@ -124,21 +165,72 @@ Vùng fill của một frame lấy qua **`models.resolve_regions(path) -> list[S
 
 UI (SingleMode/BatchMode) phải gọi `resolve_regions`, **không** gọi thẳng `detect_windows`.
 
-`frame_utils.detect_windows(path)` (auto, ~80% chính xác) phân tích alpha channel:
+`frame_utils.detect_windows(path)` — thuật toán:
 1. Scan từng hàng → hàng nào >30% pixel transparent → là "window row"
 2. Nhóm hàng liên tiếp → bands dọc (lọc band <3% chiều cao)
-3. Mỗi band → scan cột tìm left/right boundary
-4. Kết quả cache vào `frames_cache.json` (key = filename + mtime)
+3. Mỗi band → scan cột tìm **left/right boundary duy nhất**
+4. Expand mỗi window thêm `_EXPAND_FRAC=0.05` (2.5% mỗi phía), clamp vào frame
+5. Kết quả cache vào `frames_cache.json` (key = filename + mtime)
+
+**Giới hạn auto-detect:**
+- ✅ **1×3, 1×4** — phát hiện chính xác (các ô xếp 1 cột dọc)
+- ❌ **2×2, 2×3** — mỗi band dọc chỉ cho ra 1 left/right bound → 2 ô cạnh nhau
+  bị gộp thành 1 ô rộng. Cần **sửa tay trong FrameManager** cho các khung loại này.
+
+### Frame layout classification
+
+Phân loại loại khung để lọc trong gallery.
+
+**Dữ liệu:** Trường `"layout"` trong `frames_meta.json` (optional, cùng entry với `display_name` và `regions`).
+
+**API trong `models.py`:**
+```python
+LAYOUTS: list[str] = ["1×3", "1×4", "2×2", "2×3"]
+get_layout(path) -> str | None          # đọc tag đang lưu
+set_layout(path, layout: str | None)    # lưu tag (None = xóa tag)
+guess_layout(regions: list) -> str | None  # tự đoán từ vùng đang load
+```
+
+**Logic `guess_layout`:**
+- 3 vùng → `1×3`
+- 4 vùng, x-center gần nhau (spread ≤ 25% frame_w) → `1×4`
+- 4 vùng, x-center 2 nhóm xa (spread > 25% frame_w) → `2×2`
+- 6 vùng → `2×3`
+- Khác → `None` (không đoán được)
+
+> ⚠️ `guess_layout` cho `2×2` chỉ đúng khi vùng đã được sửa tay đúng — vì
+> auto-detect gộp 2 cột thành 1 vùng rộng.
+
+**UI:**
+- `FrameGallery`: chip filter `Tất cả | 1×3 | 1×4 | 2×2 | 2×3` — hiện trên search bar,
+  áp dụng cho cả 3 mode. Chip active = chỉ hiện frame có đúng tag đó; "Tất cả" = show all.
+- `FrameManager` panel trái: combo "Loại khung" + nút "🔍 Tự đoán".
+  Chọn combo → auto-save ngay (`_save_layout` → `set_layout` → `layoutChanged.emit()`).
+- `FrameManager.layoutChanged` signal → `MainWindow._refresh_layout_filters()` →
+  gọi `refresh_layout_tags()` trên gallery của SingleMode và BatchMode
+  (nhẹ hơn `framesChanged` — không rebuild grid, chỉ re-apply filter).
+
+**Thêm loại mới (ví dụ 3×3):**
+1. Thêm vào `LAYOUTS` trong `models.py`
+2. Cập nhật logic `guess_layout` nếu cần
 
 ### Meta store (`frames_meta.json`)
 
 Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mất sửa tay. Key = basename:
 ```json
-{ "<file>.png": { "display_name": "Tên khung", "regions": [ <shape dict>, ... ] } }
+{
+  "<file>.png": {
+    "display_name": "Tên khung",
+    "layout": "1×4",
+    "regions": [ <shape dict>, ... ]
+  }
+}
 ```
 - `regions` có → override authoritative (sửa tay); không có → fallback auto-detect.
 - `display_name` độc lập, dùng cho hiển thị (không đổi tên file).
-- API trong `models.py`: `resolve_regions`, `get/set/clear_manual_regions`, `frame_display_name`, `set_display_name`, `delete_frame_meta`.
+- `layout` → tag phân loại; không có = chưa phân loại.
+- API trong `models.py`: `resolve_regions`, `get/set/clear_manual_regions`,
+  `frame_display_name`, `set_display_name`, `get/set_layout`, `guess_layout`, `delete_frame_meta`.
 
 ### Compositing pipeline
 
@@ -154,24 +246,26 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 - Viền/branding = vùng đục (alpha > 16)
 - Tên file đặt trong `frames/`, chỉ đọc `.png`
 - App phát hiện ô tự động; nếu sai có thể sửa tay ở FrameManager (Quản lý khung)
+- Xóa `frames_cache.json` để force re-detect (KHÔNG xóa `frames_meta.json`)
 
-### FrameManager — Quản lý khung (CRUD + sửa vùng)
+### FrameManager — Quản lý khung (CRUD + sửa vùng + phân loại)
 
 - **Create**: nhập PNG vào `frames/` (tự thêm hậu tố nếu trùng tên).
 - **Read**: `FrameGallery` list `frames/*.png`.
-- **Update**: đổi tên hiển thị (`set_display_name`); sửa vùng fill bằng `RegionEditorCanvas`.
+- **Update**: đổi tên hiển thị; sửa vùng fill bằng `RegionEditorCanvas`; gán loại khung.
 - **Delete**: xóa file + `delete_frame_meta` + `forget_cache`.
-- `RegionEditorCanvas`: thêm/di chuyển/resize/xóa vùng, chọn hình (rect/elip/sao/đa giác);
-  `[↺ Tự động lại]` nạp lại từ auto-detect; `[💾 Lưu vùng]` → `set_manual_regions`.
-- `FrameManager.framesChanged` → reload gallery của SingleMode/BatchMode (xem `main_window.py`).
+- `RegionEditorCanvas`: thêm/di chuyển/resize/xóa vùng, chọn hình (rect/elip/sao/đa giác) +
+  **viewport zoom** đầy đủ (Ctrl+Scroll, Space+drag, Ctrl+Space).
+- Layout combo + "🔍 Tự đoán": gán/đoán loại khung → lưu ngay → `layoutChanged`.
+- `FrameManager.framesChanged` → reload gallery cả 3 mode (add/delete frame).
+- `FrameManager.layoutChanged` → chỉ refresh_layout_tags (không rebuild grid).
 
 ### Sửa vùng ngay trong lúc ghép (StripCanvas/StripEditor)
 
 - Logic sửa vùng nằm ở **`ui/region_edit.py :: RegionEditMixin`** (state machine
   idle/creating/creating_poly/moving/resizing), dùng chung bởi `RegionEditorCanvas`
   **và** `StripCanvas`. Mixin không import `models`; host cài hook để persist + đồng bộ.
-- `StripEditor` có toggle **"Sửa ảnh / Sửa vùng"** (`set_region_mode`). Region mode dùng
-  cùng thao tác kéo chuột như sửa ảnh nên cần toggle để tránh xung đột.
+- `StripEditor` có toggle **"Sửa ảnh / Sửa vùng"** + nút **ℹ** mở popup hướng dẫn phím tắt.
 - **Auto-save**: trong StripCanvas, mọi thay đổi vùng gọi `_on_region_mutated()` →
   `clamp_slot` lại các ô + `set_manual_regions(item.frame_path, item.windows)` (ghi ngay vào khung).
 - **windows ↔ slots song song**: thêm vùng → thêm `Slot()` + `_slot_imgs`; xóa vùng → bỏ cả ba.
@@ -195,7 +289,8 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 - Không import gì từ local project (models, constants, ui, shapes)
 - Public API: `detect_windows`, `cover_fit`, `compose_strip`, `load_image`, `forget_cache`
 - Khi đổi logic detect/compose → xóa `frames_cache.json` để force re-detect
-  (KHÔNG xóa `frames_meta.json` — đó là sửa tay của người dùng)
+  (KHÔNG xóa `frames_meta.json` — đó là sửa tay + layout tag của người dùng)
+- `_EXPAND_FRAC = 0.05` — tăng kích thước vùng auto-detect thêm 5% (2.5% mỗi phía)
 
 ### Khi sửa `shapes.py`
 - Không import gì từ local project (chỉ `PyQt6.QtCore/QtGui` + `math`)
@@ -206,19 +301,26 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 ### Khi sửa `models.py`
 - Được import `constants`, `frame_utils`, `shapes`; KHÔNG import từ `ui/`
 - Mọi state thay đổi (`slot.zoom`, `slot.dx/dy`) phải gọi `canvas.clamp_slot()` sau đó
+- Layout tag nằm cùng entry với `display_name`/`regions` trong `frames_meta.json`
 
 ### Khi sửa `ui/`
 - Logic xử lý ảnh thuộc về `frame_utils.py`, không inline vào class GUI
 - Sau mọi thay đổi data model → gọi `canvas._render()` để refresh
 - Dùng `btn_style(color)` thay vì viết stylesheet QPushButton inline
 - UI text dùng tiếng Việt
+- **Viewport zoom**: cả `StripCanvas` và `RegionEditorCanvas` đều có viewport zoom —
+  khi thêm canvas mới tương tự hãy mix cùng pattern (`_view_zoom`, `_view_pan_*`, `_space_held`,
+  `reset_view()`, `_clamp_view_pan()`). Tái sử dụng bằng mixin nếu cần dùng ở nhiều nơi.
+- **Nút ℹ phím tắt**: dùng `QToolButton` tròn 26×26, nối với `_show_shortcuts()` mở `QDialog`
+  dạng bảng key/desc. Pattern có sẵn ở `StripEditor` và `FrameManager`.
 
 ### Màu sắc & design tokens
 
 ```python
-ACCENT  = "#0078d4"   # blue — nút chính, selection highlight
+ACCENT  = "#0078d4"   # blue — nút chính, selection highlight, chip filter active
 GREEN   = "#107c41"   # green — nút export
 "#1e1e1e"             # background chính (dark theme)
+"#2a2a2a"             # background chip filter inactive, combo layout
 "#3a3a3a"             # background ô input, panel
 "#555"                # border, nút phụ
 "#ccc", "#ddd"        # text chính
@@ -247,27 +349,39 @@ GREEN   = "#107c41"   # green — nút export
 
 1. Thêm subclass `Shape` trong `shapes.py` (implement đủ interface)
 2. Đăng ký trong `Shape.from_dict()` (deserialize theo `type`)
-3. Thêm vào `_SHAPE_ITEMS` và `RegionEditorCanvas._cls_for()` trong `ui/frame_manager.py`
+3. Thêm vào `_SHAPE_ITEMS` và `_cls_for()` trong `ui/region_edit.py`
+
+### Thêm loại khung layout mới (ví dụ: 3×3)
+
+1. Thêm vào `LAYOUTS` trong `models.py`
+2. Cập nhật `guess_layout()` nếu muốn tự đoán
+3. `FrameGallery` tự render chip mới (đọc từ `LAYOUTS`)
 
 ### Bổ sung tính năng vào chức năng có sẵn
 
 | Muốn sửa | File cần chỉnh |
 |---|---|
 | Cách detect ô tự động trong frame | `frame_utils.py` → `_detect_windows_impl` |
+| Tỷ lệ expand vùng auto-detect | `frame_utils.py` → `_EXPAND_FRAC` (hiện = 0.05) |
 | Thứ tự ưu tiên manual vs auto | `models.py` → `resolve_regions` |
+| Phân loại layout khung | `models.py` → `LAYOUTS`, `get/set/guess_layout` |
 | Hình dạng vùng fill (math, clip, hit-test) | `shapes.py` |
 | Cách render ảnh vào ô | `frame_utils.py` → `compose_strip` |
 | Sửa vùng fill (UI thêm/di chuyển/resize) | `ui/frame_manager.py` → `RegionEditorCanvas` |
-| CRUD khung (nhập/xóa/đổi tên) | `ui/frame_manager.py` → `FrameManager` |
+| CRUD khung (nhập/xóa/đổi tên/gán loại) | `ui/frame_manager.py` → `FrameManager` |
 | Thêm controls vào editor (slider, button…) | `ui/strip_editor.py` |
 | Thêm tương tác lên canvas (gesture, shortcut…) | `ui/strip_canvas.py` |
+| Viewport zoom / pan canvas | `StripCanvas.reset_view`, `_clamp_view_pan`, `wheelEvent`, `keyPressEvent` |
 | Thêm nút vào toolbar ghép ảnh | `ui/single_mode.py` / `ui/batch_mode.py` |
-| Thêm loại frame mới vào gallery | `ui/frame_gallery.py` |
+| Bộ lọc gallery theo loại khung | `ui/frame_gallery.py` → `_apply_filter`, `_set_layout_filter` |
+| Thêm loại frame vào gallery | `ui/frame_gallery.py` |
 | Thêm hằng số toàn cục | `constants.py` |
 
 ### Widget tái sử dụng
 
 `StripEditor` được dùng ở cả SingleMode và BatchMode. Khi thêm control vào `StripEditor`, nó tự động xuất hiện ở cả hai mode.
+
+`FrameGallery` được dùng ở cả 3 mode. Chip filter layout nằm trong `FrameGallery` → tự động có ở mọi nơi dùng gallery.
 
 ---
 

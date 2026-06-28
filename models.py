@@ -107,6 +107,49 @@ def resolve_regions(path: str) -> list:
     return [sh.shape_from_any(w) for w in fu.detect_windows(path)]
 
 
+# ── Frame layout classification ───────────────────────────────────────────────
+LAYOUTS: list[str] = ["1×3", "1×4", "2×2", "2×3"]
+
+
+def get_layout(path: str) -> str | None:
+    """Return the manually assigned layout tag (e.g. '1×4'), or None if unset."""
+    load_meta()
+    return _meta.get(os.path.basename(path), {}).get("layout")
+
+
+def guess_layout(regions: list) -> str | None:
+    """Guess layout from region geometry. Returns '1×3','1×4','2×2','2×3', or None."""
+    n = len(regions)
+    if n == 3:
+        return "1×3"
+    if n == 6:
+        return "2×3"
+    if n == 4:
+        # Distinguish 1×4 (single column) from 2×2 (two columns).
+        # Compute x-center of each region; if they spread > 25% of the frame
+        # width, the windows are in two distinct columns → 2×2.
+        bounds = [r.bounds() for r in regions]
+        x_centers = [(b[0] + b[2]) / 2.0 for b in bounds]
+        frame_w = max(b[2] for b in bounds)
+        spread = max(x_centers) - min(x_centers)
+        return "2×2" if spread > frame_w * 0.25 else "1×4"
+    return None
+
+
+def set_layout(path: str, layout: str | None):
+    """Assign or clear a layout tag for a frame."""
+    load_meta()
+    key = os.path.basename(path)
+    _meta.setdefault(key, {})
+    if layout:
+        _meta[key]["layout"] = layout
+    else:
+        _meta[key].pop("layout", None)
+        if not _meta[key]:
+            del _meta[key]
+    _save_meta()
+
+
 def delete_frame(path: str):
     """Delete a frame PNG from disk and forget all its state.
 

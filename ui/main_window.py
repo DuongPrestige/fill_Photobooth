@@ -49,6 +49,8 @@ class MainWindow(QMainWindow):
         # any mode that adds/removes frames refreshes every gallery
         self.frame_manager.framesChanged.connect(self._reload_all_galleries)
         self.single_mode.framesChanged.connect(self._reload_all_galleries)
+        # layout tag change only needs a lightweight filter refresh (no disk reload)
+        self.frame_manager.layoutChanged.connect(self._refresh_layout_filters)
 
         self._set_mode(0)
 
@@ -56,6 +58,10 @@ class MainWindow(QMainWindow):
         self.single_mode.gallery.reload()
         self.batch_mode.frame_gallery.reload()
         self.frame_manager.gallery.reload()
+
+    def _refresh_layout_filters(self):
+        self.single_mode.gallery.refresh_layout_tags()
+        self.batch_mode.frame_gallery.refresh_layout_tags()
 
     def _set_mode(self, idx: int):
         self.pages.setCurrentIndex(idx)

@@ -1,13 +1,15 @@
 import os
 
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QScrollArea, QGridLayout, QLabel, QToolButton, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QGridLayout,
+    QLabel, QToolButton, QLineEdit,
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon
 
 from constants import FRAMES_DIR, ACCENT
 from ui.helpers import line_edit_style
+import models as m
 
 
 class FrameThumb(QToolButton):
@@ -62,21 +64,49 @@ class FrameGallery(QWidget):
     """Scrollable grid of frame thumbnails. Supports single or multi selection."""
     selectionChanged = pyqtSignal()
 
+    _CHIP_ON = (
+        "QToolButton { background:%s; color:white; border:none;"
+        "border-radius:10px; font-size:11px; padding:2px 8px; }" % ACCENT
+    )
+    _CHIP_OFF = (
+        "QToolButton { background:#2a2a2a; color:#aaa; border:1px solid #444;"
+        "border-radius:10px; font-size:11px; padding:2px 8px; }"
+        "QToolButton:hover { background:#3a3a3a; color:#ddd; }"
+    )
+
     def __init__(self, multi: bool = False):
         super().__init__()
         self.multi = multi
         self.selected: list[str] = []
         self._thumbs: dict[str, FrameThumb] = {}
+        self._active_layout: str | None = None   # None = show all
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(6)
+        v.setSpacing(4)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Tìm khung...")
         self.search.setStyleSheet(line_edit_style())
-        self.search.textChanged.connect(self._filter)
+        self.search.textChanged.connect(self._apply_filter)
         v.addWidget(self.search)
+
+        # layout filter chips
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(4)
+        chips_row.setContentsMargins(0, 0, 0, 0)
+        self._chip_btns: dict[str | None, QToolButton] = {}
+        for tag in [None] + m.LAYOUTS:
+            label = "Tất cả" if tag is None else tag
+            btn = QToolButton()
+            btn.setText(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _, t=tag: self._set_layout_filter(t))
+            self._chip_btns[tag] = btn
+            chips_row.addWidget(btn)
+        chips_row.addStretch()
+        v.addLayout(chips_row)
+        self._update_chips()
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -124,8 +154,12 @@ class FrameGallery(QWidget):
         self._thumbs.clear()
         self.selected = []
         self._load()
-        self._filter(self.search.text())
+        self._apply_filter()
         self.selectionChanged.emit()
+
+    def refresh_layout_tags(self):
+        """Re-apply filter after layout tags may have changed (called by FrameManager)."""
+        self._apply_filter()
 
     def _on_thumb(self, path: str):
         if self.multi:
@@ -140,10 +174,30 @@ class FrameGallery(QWidget):
             self.selected = [path]
         self.selectionChanged.emit()
 
-    def _filter(self, text: str):
-        text = text.lower()
+    def _set_layout_filter(self, tag: str | None):
+        self._active_layout = tag
+        self._update_chips()
+        self._apply_filter()
+
+    def _update_chips(self):
+        for tag, btn in self._chip_btns.items():
+            btn.setStyleSheet(
+                self._CHIP_ON if tag == self._active_layout else self._CHIP_OFF
+            )
+
+    def _apply_filter(self):
+        text = self.search.text().lower()
+        visible_count = 0
         for p, t in self._thumbs.items():
-            t.setVisible(text in os.path.basename(p).lower())
+            name_ok = text in os.path.basename(p).lower()
+            if self._active_layout is None:
+                layout_ok = True
+            else:
+                layout_ok = m.get_layout(p) == self._active_layout
+            visible = name_ok and layout_ok
+            t.setVisible(visible)
+            if visible:
+                visible_count += 1
 
     def clear_selection(self):
         self.selected = []

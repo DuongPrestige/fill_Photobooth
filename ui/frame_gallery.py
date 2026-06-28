@@ -12,6 +12,12 @@ from ui.helpers import line_edit_style
 import models as m
 
 
+# Decoded thumbnail icons, shared across all galleries and reloads.
+# Keyed by (path, mtime) so an edited frame re-decodes but unchanged frames
+# (and the same frame shown in 3 galleries) decode only once.
+_ICON_CACHE: dict[tuple[str, float], QIcon] = {}
+
+
 class FrameThumb(QToolButton):
     activated = pyqtSignal(str)
 
@@ -30,21 +36,30 @@ class FrameThumb(QToolButton):
         self.clicked.connect(lambda: self.activated.emit(self.path))
 
     def _build_icon(self):
-        pix = QPixmap(self.path)
-        bg = QPixmap(self.THUMB_W, self.THUMB_H)
-        bg.fill(QColor("#000000"))
-        if not pix.isNull():
-            p = QPainter(bg)
-            scaled = pix.scaled(
-                self.THUMB_W, self.THUMB_H,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = (self.THUMB_W - scaled.width()) // 2
-            y = (self.THUMB_H - scaled.height()) // 2
-            p.drawPixmap(x, y, scaled)
-            p.end()
-        self.setIcon(QIcon(bg))
+        try:
+            mtime = os.path.getmtime(self.path)
+        except OSError:
+            mtime = 0.0
+        key = (self.path, mtime)
+        icon = _ICON_CACHE.get(key)
+        if icon is None:
+            pix = QPixmap(self.path)
+            bg = QPixmap(self.THUMB_W, self.THUMB_H)
+            bg.fill(QColor("#000000"))
+            if not pix.isNull():
+                p = QPainter(bg)
+                scaled = pix.scaled(
+                    self.THUMB_W, self.THUMB_H,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                x = (self.THUMB_W - scaled.width()) // 2
+                y = (self.THUMB_H - scaled.height()) // 2
+                p.drawPixmap(x, y, scaled)
+                p.end()
+            icon = QIcon(bg)
+            _ICON_CACHE[key] = icon
+        self.setIcon(icon)
         self.setIconSize(QSize(self.THUMB_W, self.THUMB_H))
 
     def set_selected(self, on: bool):
@@ -148,17 +163,62 @@ class FrameGallery(QWidget):
             self.grid.addWidget(t, i // COLS, i % COLS)
 
     def reload(self):
-        """Rebuild the thumbnail grid from disk (after add/delete of frames)."""
+        """Re-sync the thumbnail grid with disk, REUSING existing thumbnails.
+
+        Only newly-added frames are decoded; deleted frames are dropped. This
+        keeps delete/import near-instant — a full rebuild re-decoded every PNG
+        in every gallery (~4s each × 3 galleries), which froze the app.
+        """
+        # detach everything from the grid layout (widgets stay alive)
         while self.grid.count():
             it = self.grid.takeAt(0)
             w = it.widget()
-            if w is not None:
-                w.setParent(None)
-        self._thumbs.clear()
-        self.selected = []
-        self._load()
+            if w is not None and not isinstance(w, FrameThumb):
+                w.deleteLater()   # placeholder label, not a thumb
+
+        if not os.path.isdir(FRAMES_DIR):
+            self._drop_thumbs(keep=set())
+            self.selected = []
+            self.grid.addWidget(QLabel("Thư mục frames/ không tồn tại"), 0, 0)
+            self.selectionChanged.emit()
+            return
+
+        paths = sorted(
+            os.path.join(FRAMES_DIR, f)
+            for f in os.listdir(FRAMES_DIR)
+            if f.lower().endswith(".png")
+        )
+        pathset = set(paths)
+        self._drop_thumbs(keep=pathset)
+        self.selected = []   # match original reload semantics (clear selection)
+
+        if not paths:
+            lbl = QLabel("Chưa có khung trong frames/")
+            lbl.setStyleSheet("color:#888;")
+            self.grid.addWidget(lbl, 0, 0)
+            self.selectionChanged.emit()
+            return
+
+        COLS = 4
+        for i, p in enumerate(paths):
+            t = self._thumbs.get(p)
+            if t is None:                      # new frame → decode once
+                t = FrameThumb(p)
+                t.activated.connect(self._on_thumb)
+                self._thumbs[p] = t
+            t.set_selected(p in self.selected)
+            self.grid.addWidget(t, i // COLS, i % COLS)
+
         self._apply_filter()
         self.selectionChanged.emit()
+
+    def _drop_thumbs(self, keep: set):
+        """Remove cached thumbnail widgets whose frame is no longer present."""
+        for p in list(self._thumbs):
+            if p not in keep:
+                w = self._thumbs.pop(p)
+                w.setParent(None)
+                w.deleteLater()
 
     def refresh_layout_tags(self):
         """Re-apply filter after layout tags may have changed (called by FrameManager)."""

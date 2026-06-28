@@ -305,6 +305,21 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 - `FrameManager.framesChanged` → reload gallery cả 3 mode (add/delete frame).
 - `FrameManager.layoutChanged` → chỉ refresh_layout_tags (không rebuild grid).
 
+### Hiệu năng gallery (QUAN TRỌNG — tránh đơ app)
+
+Với hàng trăm khung, dựng lại thumbnail là điểm nghẽn chính. Hai cơ chế bắt buộc giữ:
+
+- **`frame_gallery._ICON_CACHE`** (module-level, key = `(path, mtime)`): mỗi PNG chỉ giải mã
+  **một lần** cho cả 3 gallery và mọi lần reload. Sửa file (mtime đổi) → tự giải mã lại.
+- **`FrameGallery.reload()` DIFF, không rebuild toàn bộ**: tái dùng `FrameThumb` đang có,
+  chỉ tạo thumb cho khung MỚI và bỏ thumb của khung đã xóa (`_drop_thumbs`). Reload **không**
+  được `_thumbs.clear()` rồi tạo lại tất cả.
+
+> ⚠ Trước đây `reload()` xóa sạch rồi dựng lại → mỗi lần xóa 1 khung phải giải mã lại **toàn bộ**
+> PNG ở **cả 3 gallery** (~4s/gallery × 3 ≈ 12s) → app đơ, tưởng "không xóa được". KHÔNG quay lại
+> kiểu rebuild-all. `reload()` clear `self.selected` (giữ đúng ngữ nghĩa cũ) để tránh BatchMode
+> resolve lại vùng cho mọi khung đang chọn.
+
 ### Sửa vùng ngay trong lúc ghép (StripCanvas/StripEditor)
 
 - Logic sửa vùng nằm ở **`ui/region_edit.py :: RegionEditMixin`** (state machine

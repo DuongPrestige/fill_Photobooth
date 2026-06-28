@@ -281,3 +281,44 @@ Trước khi viết QSS/dialog/canvas-logic mới, kiểm tra các điểm dùng
 
 > ⚠ Bất biến: mọi đường xuất file phải chống ghi đè — single dùng `unique_path`, batch dùng
 > `_next_ptb_index`. KHÔNG xuất ra tên cố định.
+
+## Xuất PDF A4 in màu (BatchMode — chức năng BỔ SUNG)
+
+Nút **🖨 Xuất PDF A4** ở trang overview (cạnh nút PNG/JPG, KHÔNG thay thế nó) → `BatchMode._export_pdf`
+→ `ui/pdf_export.py`. Xuất **1 file PDF nhiều trang A4 dọc**, mỗi photobooth strip ở **kích thước
+vật lý cố định** để cắt máy.
+
+**Kích thước cố định theo loại** (hằng số `constants.PDF_LAYOUT`, giữ tỷ lệ khung — KHÔNG méo):
+
+| Loại | mode | Trên giấy | Số/trang |
+|---|---|---|---|
+| 1×4 | `stack` | **nằm ngang** (xoay 90°), xếp chồng **sát nhau**, căn giữa | **5 hoặc 6** (user chọn) |
+| 2×2 | `grid` | đứng, lưới 2 cột, cố định 95×141mm | 4 |
+| 2×3 | `grid` | đứng, lưới 2 cột, cố định 95×116mm | 4 |
+
+> **1×4 có 2 lựa chọn** (combo "1×4/trang" cạnh nút PDF, `PDF_1XN_PER_PAGE_CHOICES`):
+> - **6/trang** → auto-fit co nhỏ ≈ **4.75×14.25cm** (giữ tỷ lệ 3:1; 6×5=30cm > A4 nên không thể đúng 5×15).
+> - **5/trang** → dùng kích thước thật **đúng 5×15cm** (`PDF_LAYOUT["1×4"].strip_mm`).
+>
+> Ô cố định, in thiếu thì fill từ ô trên cùng; cả khối căn giữa dọc. 2×2 dùng tỷ lệ khung thật (~1.4825) → cao 14.1cm.
+>
+> **Độ đều (Placement.fill):** frame gốc cùng loại có tỷ lệ khác nhau (1×4 đo được 2.68–3.03; 2×2: 1.41–1.78).
+> - **1×4 (stack): `fill=True`** → ảnh lấp đầy đúng ô → **mọi strip BẰNG NHAU** (frame lệch tỷ lệ co giãn nhẹ, ≤~12%). Hợp cắt máy.
+> - **2×2/2×3 (grid): `fill=False`** → contain-fit giữ tỷ lệ (không méo); ô cắt cùng size nhưng ảnh bên trong có thể to nhỏ khác nhau nếu frame lệch tỷ lệ.
+> Muốn 2×N cũng đều tuyệt đối → đổi grid sang fill, hoặc chuẩn hóa frame gốc về 1 tỷ lệ.
+
+**Pipeline (`ui/pdf_export.py`):**
+- `item_layout(item)` = `get_layout` → `guess_layout` → suy theo `len(windows)`.
+- `plan_pages(items)` (THUẦN, test được) tách 2 nhánh, trả `list[list[Placement]]` (toạ độ mm):
+  - `_plan_stack` (1×N): xoay ngang, ô cố định `PDF_1XN_PER_PAGE` strip/trang, fill từ ô trên cùng.
+  - `_plan_grid` (2×N): kích thước cố định, shelf-pack trái→phải/xuống hàng/sang trang, **căn giữa
+    ngang** mỗi hàng + **căn giữa dọc** cả trang; trộn 2×2/2×3 chung trang (lấp ô trống).
+- `export_pdf(items, path, dpi=300, progress)`: `QPdfWriter` A4 portrait, margin 0 (tự quản lý lề
+  qua toạ độ), `QPainter` vẽ ở **300 DPI**. mm→px = `mm/25.4*dpi`. 1×4 xoay ảnh 90° rồi contain-fit
+  vào footprint. Trả `(n_pages, n_strips)`.
+
+**Lưu ý in:** PDF đúng kích thước nhưng phải in ở **100% / "Actual size"** (KHÔNG "Fit to page")
+thì cm mới chính xác — message sau khi xuất có nhắc.
+
+> Bất biến: tên file PDF qua `unique_path` (chống ghi đè). Hằng số khổ/ lề/ size tách ở
+> `constants.PDF_*` để chỉnh nhanh.

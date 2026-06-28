@@ -12,15 +12,16 @@ from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QPen
 
 from constants import (
     ACCENT, GREEN, OUTPUT_DIR, BASE,
-    STRIP_ASPECT, OV_COLS, OV_MASTER_W,
+    STRIP_ASPECT, OV_COLS, OV_MASTER_W, PDF_1XN_PER_PAGE_CHOICES,
 )
 from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
 )
 from shapes import shape_from_any
-from ui.helpers import btn_style, photo_thumb, combo_style
+from ui.helpers import btn_style, photo_thumb, combo_style, unique_path
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
+from ui import pdf_export
 
 ORDER_ROLE = Qt.ItemDataRole.UserRole + 1
 
@@ -432,6 +433,18 @@ class BatchMode(QWidget):
         b_export.clicked.connect(self._export_all)
         b_export.setStyleSheet(btn_style(GREEN))
         bar.addWidget(b_export)
+        bar.addWidget(QLabel("1×4/trang:"))
+        self.pdf_per_page = QComboBox()
+        self.pdf_per_page.addItems([str(n) for n in PDF_1XN_PER_PAGE_CHOICES])
+        self.pdf_per_page.setFixedWidth(56)
+        self.pdf_per_page.setToolTip("Số strip 1×4 mỗi trang A4: 6 (co nhỏ) hoặc 5 (đúng 5×15cm)")
+        self.pdf_per_page.setStyleSheet(combo_style())
+        bar.addWidget(self.pdf_per_page)
+        b_pdf = QPushButton("🖨 Xuất PDF A4")
+        b_pdf.setFixedHeight(38)
+        b_pdf.clicked.connect(self._export_pdf)
+        b_pdf.setStyleSheet(btn_style(ACCENT))
+        bar.addWidget(b_pdf)
         v.addLayout(bar)
 
         hint = QLabel("Khung vàng = PTB còn ô trống. Bấm vào một PTB để chỉnh sửa.")
@@ -586,3 +599,31 @@ class BatchMode(QWidget):
         if failed:
             msg += f"\n\nLỗi: {', '.join(failed)}"
         QMessageBox.information(self, "Hoàn tất", msg)
+
+    def _export_pdf(self):
+        """Xuất batch ra 1 file PDF A4 chất lượng cao để in màu (chức năng bổ sung)."""
+        if not self.items:
+            return
+        default = unique_path(os.path.join(
+            OUTPUT_DIR if os.path.isdir(OUTPUT_DIR) else BASE, "photobooth_A4.pdf"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Lưu PDF A4", default, "PDF (*.pdf)")
+        if not path:
+            return
+        per_page = int(self.pdf_per_page.currentText())
+        prog = QProgressDialog("Đang tạo PDF...", "Huỷ", 0, len(self.items), self)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        try:
+            n_pages, n_strips = pdf_export.export_pdf(
+                self.items, path, per_page_1xn=per_page, progress=prog)
+        except Exception as e:
+            prog.close()
+            QMessageBox.critical(self, "Lỗi", f"Không tạo được PDF:\n{e}")
+            return
+        prog.setValue(len(self.items))
+        QMessageBox.information(
+            self, "Hoàn tất",
+            f"Đã tạo PDF: {n_strips} strip trên {n_pages} trang A4.\n{path}\n\n"
+            "⚠ Khi in: chọn tỉ lệ 100% / \"Actual size\" (KHÔNG \"Fit to page\") "
+            "để kích thước cắt chính xác.")

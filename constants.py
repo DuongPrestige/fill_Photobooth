@@ -21,3 +21,25 @@ ZOOM_MAX = 4.0
 STRIP_ASPECT = 3.011
 OV_COLS = 5           # PTBs per row in the overview grid
 OV_MASTER_W = 320     # thumbnail width for overview tiles
+
+# ── PDF A4 export (chức năng bổ sung, BatchMode) ─────────────────────────────
+# Tách riêng để chỉnh nhanh khổ giấy / lề / kích thước strip in.
+PDF_DPI = 300                       # độ phân giải render PDF (in màu chất lượng cao)
+A4_W_MM, A4_H_MM = 210.0, 297.0     # khổ A4 dọc
+PDF_PAGE_MARGIN_MM = 6.0            # lề 4 mép (an toàn khi in)
+PDF_GAP_MM = 1.0                    # khoảng cách giữa các strip (sát nhau)
+# Số strip 1×N (cột đơn) mỗi trang A4 dọc — người dùng chọn 5 hoặc 6 khi xuất.
+PDF_1XN_PER_PAGE_DEFAULT = 6
+PDF_1XN_PER_PAGE_CHOICES = (6, 5)
+# Cấu hình theo loại khung:
+#  - mode "stack": strip cột đơn (1×N) XOAY NGANG 90°, xếp chồng sát nhau.
+#      * 6/trang  → auto-fit (co nhỏ) để vừa 6 strip.
+#      * 5/trang  → dùng KÍCH THƯỚC THẬT `strip_mm` (đúng 5×15cm), căn giữa.
+#    `strip_mm` = (rộng_mm, cao_mm) của strip đứng; tỷ lệ = cao/rộng.
+#  - mode "grid" : strip 2 cột (2×N) để ĐỨNG, kích thước cố định `cell_mm` (rộng, cao), shelf-pack.
+PDF_LAYOUT = {
+    "1×3": {"mode": "stack", "strip_mm": (50.0, 112.5)},  # placeholder (chưa có frame 1×3)
+    "1×4": {"mode": "stack", "strip_mm": (50.0, 150.0)},  # 5×15cm → tỷ lệ 3.0
+    "2×2": {"mode": "grid",  "cell_mm": (95.0, 141.0)},   # ~tỷ lệ 1.4825
+    "2×3": {"mode": "grid",  "cell_mm": (95.0, 116.0)},   # ~tỷ lệ 1.2214
+}

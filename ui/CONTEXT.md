@@ -14,7 +14,7 @@ vào đây. Mọi text hiển thị bằng tiếng Việt.
 
 | Nhóm | File | Vai trò |
 |---|---|---|
-| **Hạ tầng dùng chung** | `helpers.py`, `region_edit.py`, `viewport_zoom.py`, `frame_gallery.py` | Hàm/mixin/widget tái dùng khắp UI |
+| **Hạ tầng dùng chung** | `helpers.py`, `region_edit.py`, `viewport_zoom.py`, `frame_gallery.py`, `pdf_export.py` | Hàm/mixin/widget/logic tái dùng |
 | **Canvas** | `strip_canvas.py` (+ `RegionEditorCanvas` trong `frame_manager.py`) | Vẽ + tương tác chuột/phím |
 | **Màn hình / mode** | `strip_editor.py`, `single_mode.py`, `batch_mode.py`, `frame_manager.py`, `main_window.py` | Lắp ráp UI cho từng chế độ |
 
@@ -37,6 +37,12 @@ Cũng giữ `_SHAPE_ITEMS` + `_cls_for()`.
 `_init_viewport()`, `reset_view()`, `_clamp_view_pan()`, `_widget_to_frame()`. Helper trả `bool`
 (đã xử lý chưa): `_view_mouse_press/move/release`, `_view_wheel`, `_view_key_press/release`.
 Chi tiết công thức zoom-vào-cursor: [../SPEC.md](../SPEC.md) §"Viewport zoom".
+
+### `pdf_export.py` — xuất PDF A4 in màu (BatchMode, KHÔNG import widget riêng)
+`plan_pages(items)` (THUẦN, test được): gom theo loại + shelf packing + căn giữa ngang/dọc →
+`list[list[Placement]]` (toạ độ mm). `export_pdf(items, path, dpi=300, progress)`: `QPdfWriter`
+A4 dọc, vẽ ở 300 DPI, 1×4 xoay 90° nằm ngang. Kích thước cố định theo loại ở `constants.PDF_LAYOUT`.
+Chi tiết: [../SPEC.md](../SPEC.md) §"Xuất PDF A4".
 
 ### `frame_gallery.py` — `FrameThumb`, `FrameGallery`
 Grid thumbnail khung. `FrameGallery(multi=…)`, state `selected`/`_thumbs`/`_active_layout`,
@@ -64,8 +70,9 @@ Trái: `FrameGallery`. Phải: `StripEditor`. `_on_frame` tạo `PtbItem(path, w
 ### `batch_mode.py` — `BatchMode` (+ `PhotoDelegate/PhotoGrid/OverviewTile/OverviewHolder`)
 3 trang qua `QStackedWidget`: setup → overview → editor. `_generate` tiêu thụ ảnh theo **số ô thật
 của từng khung** (xoay vòng); ước lượng PTB qua `_plan_ptbs`/`_selected_frame_slots`. Export
-`_export_all` đánh số nối tiếp qua `_next_ptb_index`. Xóa PTB = bỏ khỏi `self.items` (KHÔNG xóa file).
-Chi tiết số ô động: [../SPEC.md](../SPEC.md) §"Số ô mỗi khung là ĐỘNG".
+`_export_all` (PNG/JPG, đánh số nối tiếp qua `_next_ptb_index`). **`_export_pdf`** (nút 🖨 Xuất
+PDF A4) → `pdf_export.export_pdf` (1 file PDF A4 in màu). Xóa PTB = bỏ khỏi `self.items` (KHÔNG xóa
+file). Chi tiết số ô động: [../SPEC.md](../SPEC.md) §"Số ô mỗi khung là ĐỘNG".
 
 ### `frame_manager.py` — `FrameManager` + `RegionEditorCanvas`
 `RegionEditorCanvas(ViewportZoomMixin, RegionEditMixin, QLabel)`: sửa vùng + viewport zoom; `shapes`
@@ -88,7 +95,8 @@ Switch 3 mode (`_mode_btns` + `QStackedWidget`). Fan-out: `framesChanged → _re
 | Tương tác canvas khi ghép (kéo ảnh, zoom ảnh) | `strip_canvas.py` |
 | Toolbar editor (slider, nút) — áp dụng cả 2 mode | `strip_editor.py` |
 | Luồng ghép 1 PTB / export đơn | `single_mode.py` |
-| Luồng ghép hàng loạt / export batch | `batch_mode.py` |
+| Luồng ghép hàng loạt / export PNG-JPG | `batch_mode.py` |
+| Xuất PDF A4 in màu (bố cục, kích thước, DPI) | `pdf_export.py` (+ `constants.PDF_*`) |
 | CRUD khung / phân loại / sửa vùng khung | `frame_manager.py` |
 | Thêm mode mới / nối signal | `main_window.py` |
 

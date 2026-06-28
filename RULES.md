@@ -126,6 +126,7 @@ GREEN   = "#107c41"   # green — nút export
 | Thêm tương tác lên canvas (gesture, shortcut…) | `ui/strip_canvas.py` |
 | Màu nền xem trước canvas | `set_bg()` (StripCanvas + RegionEditorCanvas) — PHẢI gọi `_render()` |
 | Tên file xuất (chống ghi đè) | `helpers.unique_path` (single) · `BatchMode._next_ptb_index` (batch) |
+| Xuất PDF A4 in màu (bố cục/size/DPI) | `ui/pdf_export.py` + `constants.PDF_*` |
 | Thêm nút vào toolbar ghép ảnh | `ui/single_mode.py` / `ui/batch_mode.py` |
 | Bộ lọc gallery theo loại khung | `ui/frame_gallery.py` → `_apply_filter`, `_set_layout_filter` |
 | Thêm loại frame vào gallery | `ui/frame_gallery.py` |

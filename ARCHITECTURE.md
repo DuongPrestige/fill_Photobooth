@@ -32,6 +32,7 @@ ui/
                         make_checkerboard(), unique_path(), info_button(), show_shortcuts_dialog()
   region_edit.py        RegionEditMixin ← state machine sửa vùng dùng chung; _SHAPE_ITEMS, _cls_for
   viewport_zoom.py      ViewportZoomMixin ← zoom/pan khung nhìn dùng chung (2 canvas)
+  pdf_export.py         plan_pages() + export_pdf() ← xuất batch ra PDF A4 in màu (BatchMode)
   frame_gallery.py      FrameThumb, FrameGallery (reload(), refresh_layout_tags(), chip filter)
   strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix ViewportZoomMixin + RegionEditMixin
   strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + nút ℹ phím tắt
@@ -56,11 +57,12 @@ models          ← constants, frame_utils, shapes
 ui/helpers      ← (chỉ PyQt6)
 ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
 ui/viewport_zoom ← (chỉ PyQt6; controller thuần, KHÔNG import models)
+ui/pdf_export    ← constants, models                    (xuất PDF A4)
 ui/frame_gallery ← constants, models, ui.helpers       ← models (cho layout filter)
 ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit, ui.viewport_zoom
 ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
-ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor
+ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor, ui.pdf_export
 ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit, ui.viewport_zoom
 ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
 main             ← constants, ui.main_window

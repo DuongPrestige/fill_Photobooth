@@ -4,10 +4,12 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QFileDialog, QMessageBox,
 )
+from PyQt6.QtCore import pyqtSignal
 
 from constants import ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR
 from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
+    delete_frame, frame_display_name,
 )
 from ui.helpers import btn_style
 from ui.frame_gallery import FrameGallery
@@ -16,6 +18,7 @@ from ui.strip_editor import StripEditor
 
 class SingleMode(QWidget):
     """Single-strip mode: pick one frame, load photos, edit, export."""
+    framesChanged = pyqtSignal()   # emitted when a frame is deleted
 
     def __init__(self):
         super().__init__()
@@ -69,6 +72,13 @@ class SingleMode(QWidget):
         self.btn_export.clicked.connect(self._export)
         self.btn_export.setStyleSheet(btn_style(GREEN))
         top.addWidget(self.btn_export)
+
+        self.btn_delete = QPushButton("🗑 Xóa khung")
+        self.btn_delete.setFixedHeight(38)
+        self.btn_delete.setEnabled(False)
+        self.btn_delete.clicked.connect(self._delete_frame)
+        self.btn_delete.setStyleSheet(btn_style("#a33"))
+        top.addWidget(self.btn_delete)
         rv.addLayout(top)
 
         self.editor = StripEditor()
@@ -95,7 +105,30 @@ class SingleMode(QWidget):
                 ns.zoom, ns.dx, ns.dy = os_.zoom, os_.dx, os_.dy
         self.editor.load_item(self.item)
         self.btn_load.setEnabled(True)
+        self.btn_delete.setEnabled(True)
         self._update_export_enabled()
+
+    def _delete_frame(self):
+        if self.item is None:
+            return
+        path = self.item.frame_path
+        name = frame_display_name(path)
+        if QMessageBox.question(
+            self, "Xóa khung",
+            f"Xóa khung '{name}'?\nFile sẽ bị xóa khỏi thư mục frames/.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            delete_frame(path)
+        except OSError as e:
+            QMessageBox.critical(self, "Lỗi", f"Không xóa được file:\n{e}")
+            return
+        self.item = None
+        self.editor.clear()
+        self.btn_load.setEnabled(False)
+        self.btn_delete.setEnabled(False)
+        self._update_export_enabled()
+        self.framesChanged.emit()
 
     def _load_photos(self):
         if self.item is None:

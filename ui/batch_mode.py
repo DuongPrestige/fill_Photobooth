@@ -16,6 +16,7 @@ from constants import (
 from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
 )
+from shapes import shape_from_any
 from ui.helpers import btn_style, photo_thumb
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
@@ -356,8 +357,11 @@ class BatchMode(QWidget):
         self.items = []
         for gi, start in enumerate(range(0, len(chosen), SLOTS_PER_PTB)):
             frame_path, wins = valid[gi % len(valid)]
-            item = PtbItem(frame_path, wins, len(wins))
-            for si, ph in enumerate(chosen[start:start + len(wins)]):
+            # Each PtbItem owns an independent copy of the shapes, so editing
+            # regions on one PTB never bleeds into siblings sharing the frame.
+            own = [shape_from_any(s.to_dict()) for s in wins]
+            item = PtbItem(frame_path, own, len(own))
+            for si, ph in enumerate(chosen[start:start + len(own)]):
                 item.slots[si].path = ph
             self.items.append(item)
         self._populate_overview()
@@ -456,10 +460,29 @@ class BatchMode(QWidget):
         self.editor_title.setStyleSheet("color:#ccc; font-weight:bold;")
         bar.addWidget(self.editor_title)
         bar.addStretch()
+        b_del = QPushButton("🗑 Xóa PTB")
+        b_del.clicked.connect(self._delete_current_ptb)
+        b_del.setStyleSheet(btn_style("#a33"))
+        bar.addWidget(b_del)
         v.addLayout(bar)
         self.b_editor = StripEditor()
         v.addWidget(self.b_editor, stretch=1)
         return w
+
+    def _delete_current_ptb(self):
+        idx = self._editing_index
+        if not (0 <= idx < len(self.items)):
+            return
+        if QMessageBox.question(
+            self, "Xóa PTB",
+            f"Xóa PTB {idx + 1} khỏi danh sách?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.items.pop(idx)
+        self.b_editor.clear()
+        self._editing_index = -1
+        self._populate_overview()
+        self.stack.setCurrentIndex(1)
 
     def _edit_item(self, index: int):
         self._editing_index = index

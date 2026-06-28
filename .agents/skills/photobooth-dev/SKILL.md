@@ -25,9 +25,11 @@ ui/              ← all GUI
   helpers.py     ← btn_style, photo_thumb, line_edit_style, make_checkerboard
   frame_gallery  ← FrameThumb, FrameGallery (has reload())
   strip_canvas   ← StripCanvas (interactive, shape-aware)
-  strip_editor   ← StripEditor (reused by SingleMode + BatchMode)
-  single_mode.py ← SingleMode (single PTB workflow)
-  batch_mode.py  ← BatchMode (batch PTB workflow)
+  region_edit    ← RegionEditMixin (shared region-edit state machine; no models import)
+  strip_canvas   ← StripCanvas (compose; mixes RegionEditMixin for in-canvas region editing)
+  strip_editor   ← StripEditor (reused by SingleMode + BatchMode; "Sửa ảnh/Sửa vùng" toggle)
+  single_mode.py ← SingleMode (single PTB workflow; + delete-frame)
+  batch_mode.py  ← BatchMode (batch PTB workflow; + delete-PTB)
   frame_manager.py ← FrameManager + RegionEditorCanvas (frame CRUD + manual region editing)
   main_window.py ← MainWindow + mode switch (3 modes)
 main.py          ← entry point
@@ -70,6 +72,27 @@ main.py          ← entry point
   - `frames_meta.json` — user data: `display_name` + manual `regions`. NEVER delete
     this to "reset detection"; deleting it discards the user's manual edits.
 - Manual regions **override** auto-detection via `models.resolve_regions`.
+
+## Region editing lives in a shared mixin
+
+- `ui/region_edit.py :: RegionEditMixin` owns the add/move/resize/delete state machine
+  (modes idle/creating/creating_poly/moving/resizing), hit-testing, overlay drawing,
+  and `_SHAPE_ITEMS`/`_cls_for`. It imports only `shapes` + PyQt6 — never `models`.
+- Both `RegionEditorCanvas` (FrameManager) and `StripCanvas` mix it in. They differ via hooks:
+  `_regions()`, `_region_frame_size()`, `_region_selected()`, `_set_region_selected()`,
+  `_on_region_added()`, `_on_region_removed()`, `_on_region_mutated()`.
+- **RegionEditorCanvas**: regions are a flat `self.shapes`; `_on_region_mutated` only signals
+  (FrameManager saves explicitly via its button).
+- **StripCanvas**: regions are `self.item.windows` and MUST stay parallel with `self.item.slots`
+  and `self._slot_imgs`. Adding/removing a region must add/remove the matching slot (do it in
+  the hooks, never mutate the list directly). `_on_region_mutated` auto-saves via
+  `set_manual_regions` and re-runs `clamp_slot`. A `set_region_mode(bool)` toggle (driven by the
+  StripEditor toggle) decides whether mouse drags edit photos or regions.
+- `models.delete_frame(path)` = os.remove + delete_frame_meta + forget_cache; used by both
+  FrameManager and SingleMode. SingleMode/FrameManager emit `framesChanged`; MainWindow fans that
+  out to reload all three galleries.
+- `BatchMode._generate` deep-copies shapes per PtbItem (`shape_from_any(s.to_dict())`) so editing
+  one PTB's regions never affects siblings that cycle the same frame.
 
 ## Zoom/Pan Rules (Critical Invariant)
 

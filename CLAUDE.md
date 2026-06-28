@@ -53,13 +53,14 @@ frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_ima
 ui/
   __init__.py
   helpers.py            btn_style(), line_edit_style(), photo_thumb(), make_checkerboard()
+  region_edit.py        RegionEditMixin ← state machine sửa vùng dùng chung; _SHAPE_ITEMS, _cls_for
   frame_gallery.py      FrameThumb, FrameGallery (có reload())
-  strip_canvas.py       StripCanvas  ← canvas tương tác chính (shape-aware)
-  strip_editor.py       StripEditor   ← dùng chung ở SingleMode và BatchMode
-  single_mode.py        SingleMode    ← ghép 1 PTB
-  batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder
+  strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix RegionEditMixin (toggle sửa vùng)
+  strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + region toolbar
+  single_mode.py        SingleMode    ← ghép 1 PTB (+ nút Xóa khung)
+  batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
   frame_manager.py      FrameManager, RegionEditorCanvas ← quản lý khung (CRUD) + sửa vùng fill
-  main_window.py        MainWindow    ← switch SingleMode / BatchMode / FrameManager
+  main_window.py        MainWindow    ← switch 3 mode + fan-out reload gallery
 ```
 
 > ⚠️ `app.py.bak` là bản code GỘP cũ (monolith trước khi tách module). KHÔNG sửa,
@@ -74,12 +75,13 @@ frame_utils ──────────────────────�
 shapes ─────────────────────────────────────────────── (no local imports)
 models          ← constants, frame_utils, shapes
 ui/helpers      ← (chỉ PyQt6)
+ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
 ui/frame_gallery ← constants, ui.helpers
-ui/strip_canvas  ← constants, models, frame_utils
-ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas
+ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit
+ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas, ui.region_edit
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
-ui/batch_mode    ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
-ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery
+ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor
+ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit
 ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
 main             ← constants, ui.main_window
 ```
@@ -162,6 +164,23 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 - `RegionEditorCanvas`: thêm/di chuyển/resize/xóa vùng, chọn hình (rect/elip/sao/đa giác);
   `[↺ Tự động lại]` nạp lại từ auto-detect; `[💾 Lưu vùng]` → `set_manual_regions`.
 - `FrameManager.framesChanged` → reload gallery của SingleMode/BatchMode (xem `main_window.py`).
+
+### Sửa vùng ngay trong lúc ghép (StripCanvas/StripEditor)
+
+- Logic sửa vùng nằm ở **`ui/region_edit.py :: RegionEditMixin`** (state machine
+  idle/creating/creating_poly/moving/resizing), dùng chung bởi `RegionEditorCanvas`
+  **và** `StripCanvas`. Mixin không import `models`; host cài hook để persist + đồng bộ.
+- `StripEditor` có toggle **"Sửa ảnh / Sửa vùng"** (`set_region_mode`). Region mode dùng
+  cùng thao tác kéo chuột như sửa ảnh nên cần toggle để tránh xung đột.
+- **Auto-save**: trong StripCanvas, mọi thay đổi vùng gọi `_on_region_mutated()` →
+  `clamp_slot` lại các ô + `set_manual_regions(item.frame_path, item.windows)` (ghi ngay vào khung).
+- **windows ↔ slots song song**: thêm vùng → thêm `Slot()` + `_slot_imgs`; xóa vùng → bỏ cả ba.
+  Luôn đi qua hook `_on_region_added/_on_region_removed`, KHÔNG sửa list trực tiếp.
+- **SingleMode** có `[🗑 Xóa khung]` → `models.delete_frame` (xóa file PNG) + `framesChanged`.
+  **BatchMode** có `[🗑 Xóa PTB]` → bỏ PtbItem khỏi `self.items` (KHÔNG xóa file khung).
+- `BatchMode._generate` deep-copy shapes mỗi PtbItem (`shape_from_any(s.to_dict())`) → sửa vùng
+  1 PTB không lây sang PTB khác cùng khung.
+- MainWindow `_reload_all_galleries()` nối với `framesChanged` của mọi mode.
 
 ### Output
 

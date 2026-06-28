@@ -26,6 +26,10 @@ _ALPHA_TH = 16          # alpha <= this counts as "transparent"
 _ROW_FRAC = 0.30        # row is a window-row if >30% of sampled px transparent
 _COL_FRAC = 0.30
 _MIN_BAND_FRAC = 0.03   # ignore bands shorter than 3% of height
+# grow each auto-detected window by this fraction of its size (split evenly on
+# both sides), clamped to the frame. The frame is painted on top so the extra
+# bleed hides under the border and closes thin transparent seams at the edges.
+_EXPAND_FRAC = 0.05
 
 if getattr(sys, "frozen", False):
     _BASE = os.path.dirname(sys.executable)
@@ -148,8 +152,22 @@ def _detect_windows_impl(path: str) -> list[list[int]]:
         if left is not None and right is not None and right > left:
             windows.append([left, y0, right, y1])
 
+    windows = [_expand_window(w, W, H) for w in windows]
     windows.sort(key=lambda w: w[1])
     return windows
+
+
+def _expand_window(win: list[int], W: int, H: int) -> list[int]:
+    """Grow a window by _EXPAND_FRAC of its size (centered), clamped to frame."""
+    x0, y0, x1, y1 = win
+    mx = (x1 - x0) * _EXPAND_FRAC / 2.0
+    my = (y1 - y0) * _EXPAND_FRAC / 2.0
+    return [
+        max(0, int(round(x0 - mx))),
+        max(0, int(round(y0 - my))),
+        min(W, int(round(x1 + mx))),
+        min(H, int(round(y1 + my))),
+    ]
 
 
 # ──────────────────────────────────────────────

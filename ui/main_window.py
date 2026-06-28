@@ -46,11 +46,16 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.frame_manager)
         root.addWidget(self.pages, stretch=1)
 
-        # adding/removing frames in the frame manager refreshes the other galleries
-        self.frame_manager.framesChanged.connect(self.single_mode.gallery.reload)
-        self.frame_manager.framesChanged.connect(self.batch_mode.frame_gallery.reload)
+        # any mode that adds/removes frames refreshes every gallery
+        self.frame_manager.framesChanged.connect(self._reload_all_galleries)
+        self.single_mode.framesChanged.connect(self._reload_all_galleries)
 
         self._set_mode(0)
+
+    def _reload_all_galleries(self):
+        self.single_mode.gallery.reload()
+        self.batch_mode.frame_gallery.reload()
+        self.frame_manager.gallery.reload()
 
     def _set_mode(self, idx: int):
         self.pages.setCurrentIndex(idx)

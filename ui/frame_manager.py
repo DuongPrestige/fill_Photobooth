@@ -3,10 +3,10 @@ import shutil
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QFileDialog, QMessageBox, QLineEdit, QSizePolicy,
+    QFileDialog, QMessageBox, QLineEdit, QSizePolicy, QToolButton, QDialog,
 )
-from PyQt6.QtCore import Qt, QRectF, QPointF, pyqtSignal
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QTransform, QImage
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QPixmap, QPainter, QImage, QColor
 
 import frame_utils as fu
 import shapes as sh
@@ -14,30 +14,25 @@ import models as m
 from constants import ACCENT, GREEN, FRAMES_DIR
 from ui.helpers import btn_style, line_edit_style, make_checkerboard
 from ui.frame_gallery import FrameGallery
-
-
-# region outline colors
-_SEL = QColor(ACCENT)
-_IDLE = QColor(0, 200, 255, 180)
-_HANDLE = 7          # handle square half-size (display px)
-_MIN_AREA = 100      # discard regions smaller than this (frame px²)
+from ui.region_edit import RegionEditMixin, _SHAPE_ITEMS
 
 
 # ──────────────────────────────────────────────
 # Interactive region editor canvas
 # ──────────────────────────────────────────────
-class RegionEditorCanvas(QLabel):
+class RegionEditorCanvas(RegionEditMixin, QLabel):
     """Edit fill regions on a frame: add / move / resize / delete shapes.
 
-    Mirrors StripCanvas's display mapping, but edits geometry instead of photo
-    transforms and composites nothing — it only draws the frame (over a
-    checkerboard so transparency shows) plus shape outlines and handles.
+    Region-editing behavior lives in RegionEditMixin; this host owns a flat
+    `self.shapes` list and persists explicitly (FrameManager has a Save button),
+    so _on_region_mutated only signals + redraws.
     """
     shapesChanged = pyqtSignal()
     selectionChanged = pyqtSignal(int)
 
     def __init__(self):
         super().__init__()
+        self._init_region_edit()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(360, 560)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -55,13 +50,13 @@ class RegionEditorCanvas(QLabel):
         self._ox = 0.0
         self._oy = 0.0
 
-        # interaction
-        self._mode = "idle"       # idle | creating | creating_poly | moving | resizing
-        self._pending_type: str | None = None
-        self._active_handle = -1
-        self._drag_start = (0.0, 0.0)
-        self._orig_shape_dict = None
-        self._poly_pts: list = []
+        # viewport zoom (Ctrl+Scroll to zoom, Space+drag / middle-drag to pan, Ctrl+Space to fit)
+        self._view_zoom = 1.0
+        self._view_pan_x = 0.0
+        self._view_pan_y = 0.0
+        self._view_drag = None
+        self._view_drag_pan0 = (0.0, 0.0)
+        self._space_held = False
 
     # ── load / clear ─────────────────────────────────────────────────────────
     def load_frame(self, path: str):
@@ -95,36 +90,55 @@ class RegionEditorCanvas(QLabel):
         self.setText("Chọn một khung bên trái để chỉnh vùng")
         self.setPixmap(QPixmap())
 
-    def _reset_interaction(self):
-        self._mode = "idle"
-        self._pending_type = None
-        self._active_handle = -1
-        self._poly_pts = []
-        self._orig_shape_dict = None
-
-    # ── public actions ────────────────────────────────────────────────────────
-    def start_add(self, shape_type: str):
-        self._pending_type = shape_type
-        self._sel = -1
-        if shape_type == "polygon":
-            self._mode = "creating_poly"
-            self._poly_pts = []
-        else:
-            self._mode = "creating"
-        self.selectionChanged.emit(-1)
-        self._render()
-
-    def delete_selected(self):
-        if 0 <= self._sel < len(self.shapes):
-            del self.shapes[self._sel]
-            self._sel = -1
-            self._render()
-            self.shapesChanged.emit()
-            self.selectionChanged.emit(-1)
-
     @property
     def selected(self) -> int:
         return self._sel
+
+    # ── region-edit hooks ─────────────────────────────────────────────────────
+    def _regions(self):
+        return self.shapes
+
+    def _region_frame_size(self):
+        return self._frame_img.width(), self._frame_img.height()
+
+    def _region_selected(self):
+        return self._sel
+
+    def _set_region_selected(self, idx):
+        if idx != self._sel:
+            self._sel = idx
+            self.selectionChanged.emit(idx)
+
+    def _on_region_added(self, shape):
+        self.shapes.append(shape)
+
+    def _on_region_removed(self, idx):
+        self.shapes.pop(idx)
+
+    def _on_region_mutated(self):
+        # FrameManager persists explicitly via its Save button — just refresh.
+        self.shapesChanged.emit()
+        self._render()
+
+    # ── viewport zoom helpers ─────────────────────────────────────────────────
+    def reset_view(self):
+        """Fit frame to widget (Ctrl+Space)."""
+        self._view_zoom = 1.0
+        self._view_pan_x = 0.0
+        self._view_pan_y = 0.0
+        self._render()
+
+    def _clamp_view_pan(self, disp_w: int, disp_h: int, ww: int, wh: int):
+        if disp_w <= ww:
+            self._view_pan_x = 0.0
+        else:
+            limit = (disp_w - ww) / 2.0
+            self._view_pan_x = max(-limit, min(limit, self._view_pan_x))
+        if disp_h <= wh:
+            self._view_pan_y = 0.0
+        else:
+            limit = (disp_h - wh) / 2.0
+            self._view_pan_y = max(-limit, min(limit, self._view_pan_y))
 
     # ── rendering ──────────────────────────────────────────────────────────────
     def _render(self):
@@ -132,207 +146,108 @@ class RegionEditorCanvas(QLabel):
             return
         fw, fh = self._frame_img.width(), self._frame_img.height()
         ww, wh = self.width(), self.height()
-        self._scale = min(ww / fw, wh / fh) * 0.97
+        fit_scale = min(ww / fw, wh / fh) * 0.97
+        self._scale = fit_scale * self._view_zoom
         disp_w = max(1, int(fw * self._scale))
         disp_h = max(1, int(fh * self._scale))
-        self._ox = (ww - disp_w) / 2
-        self._oy = (wh - disp_h) / 2
+        self._clamp_view_pan(disp_w, disp_h, ww, wh)
+        self._ox = (ww - disp_w) / 2 + self._view_pan_x
+        self._oy = (wh - disp_h) / 2 + self._view_pan_y
 
-        pix = make_checkerboard(disp_w, disp_h)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        strip_pix = make_checkerboard(disp_w, disp_h)
+        p_strip = QPainter(strip_pix)
+        p_strip.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         frame_pix = QPixmap.fromImage(self._frame_img).scaled(
             disp_w, disp_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        p.drawPixmap(0, 0, frame_pix)
+        p_strip.drawPixmap(0, 0, frame_pix)
+        p_strip.end()
 
-        xform = QTransform().scale(self._scale, self._scale)
-        for i, s in enumerate(self.shapes):
-            sel = (i == self._sel)
-            pen = QPen(_SEL if sel else _IDLE, 3 if sel else 2)
-            p.setPen(pen)
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(xform.map(s.clip_path()))
-            # number label at bbox center
-            x0, y0, x1, y1 = s.bounds()
-            r = QRectF(x0 * self._scale, y0 * self._scale,
-                       (x1 - x0) * self._scale, (y1 - y0) * self._scale)
-            p.setPen(QColor(255, 255, 255, 220))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, str(i + 1))
-
-        # handles on selected shape
-        if 0 <= self._sel < len(self.shapes):
-            p.setPen(QPen(QColor("white"), 1))
-            p.setBrush(_SEL)
-            for hx, hy in self.shapes[self._sel].handles():
-                cx, cy = hx * self._scale, hy * self._scale
-                p.drawRect(QRectF(cx - _HANDLE, cy - _HANDLE,
-                                  2 * _HANDLE, 2 * _HANDLE))
-
-        # in-progress polygon
-        if self._mode == "creating_poly" and self._poly_pts:
-            p.setPen(QPen(_SEL, 2, Qt.PenStyle.DashLine))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            for j in range(len(self._poly_pts) - 1):
-                x0, y0 = self._poly_pts[j]
-                x1, y1 = self._poly_pts[j + 1]
-                p.drawLine(QPointF(x0 * self._scale, y0 * self._scale),
-                           QPointF(x1 * self._scale, y1 * self._scale))
-            p.setBrush(_SEL)
-            for x, y in self._poly_pts:
-                p.drawEllipse(QPointF(x * self._scale, y * self._scale), 4, 4)
-
+        pix = QPixmap(ww, wh)
+        pix.fill(QColor("#1a1a1a"))
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.drawPixmap(int(self._ox), int(self._oy), strip_pix)
+        p.save()
+        p.translate(self._ox, self._oy)
+        self._paint_regions(p, self._scale)
+        p.restore()
         p.end()
         self.setPixmap(pix)
 
-    # ── coordinate helpers ──────────────────────────────────────────────────────
+    # ── coordinate helper ────────────────────────────────────────────────────────
     def _widget_to_frame(self, pos):
         return ((pos.x() - self._ox) / self._scale,
                 (pos.y() - self._oy) / self._scale)
 
-    def _clamp_pt(self, x, y):
-        if self._frame_img is None:
-            return x, y
-        w, h = self._frame_img.width(), self._frame_img.height()
-        return max(0.0, min(w, x)), max(0.0, min(h, y))
-
-    def _handle_at(self, fx, fy) -> int:
-        """Index of the handle of the selected shape near (fx,fy), or -1."""
-        if not (0 <= self._sel < len(self.shapes)):
-            return -1
-        tol = (_HANDLE + 3) / self._scale
-        for i, (hx, hy) in enumerate(self.shapes[self._sel].handles()):
-            if abs(fx - hx) <= tol and abs(fy - hy) <= tol:
-                return i
-        return -1
-
-    def _shape_at(self, fx, fy) -> int:
-        for i in reversed(range(len(self.shapes))):
-            if self.shapes[i].contains(fx, fy):
-                return i
-        return -1
-
-    # ── events ──────────────────────────────────────────────────────────────────
+    # ── events ───────────────────────────────────────────────────────────────────
     def mousePressEvent(self, event):
-        if self._frame_img is None:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+                event.button() == Qt.MouseButton.LeftButton and self._space_held):
+            self._view_drag = event.pos()
+            self._view_drag_pan0 = (self._view_pan_x, self._view_pan_y)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
             return
-        fx, fy = self._widget_to_frame(event.pos())
-        fx, fy = self._clamp_pt(fx, fy)
-
-        if self._mode == "creating_poly":
-            # close if clicking near the first point with ≥3 points
-            if (len(self._poly_pts) >= 3
-                    and abs(fx - self._poly_pts[0][0]) <= (_HANDLE + 3) / self._scale
-                    and abs(fy - self._poly_pts[0][1]) <= (_HANDLE + 3) / self._scale):
-                self._finish_polygon()
-                return
-            self._poly_pts.append((fx, fy))
-            self._render()
-            return
-
-        if self._mode == "creating" and self._pending_type:
-            self._drag_start = (fx, fy)
-            cls = self._cls_for(self._pending_type)
-            self.shapes.append(cls.from_bbox(fx, fy, fx + 1, fy + 1))
-            self._sel = len(self.shapes) - 1
-            return
-
-        # select / move / resize
-        h = self._handle_at(fx, fy)
-        if h >= 0:
-            self._mode = "resizing"
-            self._active_handle = h
-            return
-        idx = self._shape_at(fx, fy)
-        if idx != self._sel:
-            self._sel = idx
-            self.selectionChanged.emit(idx)
-        if idx >= 0:
-            self._mode = "moving"
-            self._drag_start = (fx, fy)
-        self._render()
+        self._region_mouse_press(event)
 
     def mouseMoveEvent(self, event):
-        if self._frame_img is None:
+        if self._view_drag is not None:
+            delta = event.pos() - self._view_drag
+            self._view_pan_x = self._view_drag_pan0[0] + delta.x()
+            self._view_pan_y = self._view_drag_pan0[1] + delta.y()
+            self._render()
             return
-        fx, fy = self._widget_to_frame(event.pos())
-        fx, fy = self._clamp_pt(fx, fy)
-
-        if self._mode == "creating" and self._sel >= 0:
-            x0, y0 = self._drag_start
-            cls = self._cls_for(self._pending_type)
-            self.shapes[self._sel] = cls.from_bbox(x0, y0, fx, fy)
-            self._render()
-        elif self._mode == "moving" and self._sel >= 0:
-            ox, oy = self._drag_start
-            self.shapes[self._sel].translate(fx - ox, fy - oy)
-            self._drag_start = (fx, fy)
-            self._render()
-        elif self._mode == "resizing" and self._sel >= 0:
-            self.shapes[self._sel].move_handle(self._active_handle, fx, fy)
-            self._render()
+        self._region_mouse_move(event)
 
     def mouseReleaseEvent(self, event):
-        if self._mode == "creating" and self._sel >= 0:
-            # discard too-small regions
-            if self.shapes[self._sel].area() < _MIN_AREA:
-                del self.shapes[self._sel]
-                self._sel = -1
-            self._mode = "idle"
-            self._pending_type = None
-            self.shapesChanged.emit()
-            self.selectionChanged.emit(self._sel)
-            self._render()
-        elif self._mode in ("moving", "resizing"):
-            self._mode = "idle"
-            self._active_handle = -1
-            self.shapesChanged.emit()
-            self._render()
+        if self._view_drag is not None and (
+                event.button() == Qt.MouseButton.MiddleButton or
+                (event.button() == Qt.MouseButton.LeftButton and self._space_held)):
+            self._view_drag = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space_held
+                           else Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        self._region_mouse_release(event)
 
     def mouseDoubleClickEvent(self, event):
-        if self._mode == "creating_poly":
-            self._finish_polygon()
+        self._region_double_click(event)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
+            pos = event.position()
+            cx = pos.x() - self.width() / 2.0
+            cy = pos.y() - self.height() / 2.0
+            self._view_pan_x = cx + factor * (self._view_pan_x - cx)
+            self._view_pan_y = cy + factor * (self._view_pan_y - cy)
+            self._view_zoom = max(0.5, min(6.0, self._view_zoom * factor))
+            self._render()
+            event.accept()
 
     def keyPressEvent(self, event):
-        k = event.key()
-        if k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            self.delete_selected()
-        elif k == Qt.Key.Key_Return or k == Qt.Key.Key_Enter:
-            if self._mode == "creating_poly":
-                self._finish_polygon()
-        elif k == Qt.Key.Key_Escape:
-            if self._mode == "creating_poly":
-                self._poly_pts = []
-                self._mode = "idle"
-                self._pending_type = None
-                self._render()
-        else:
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self.reset_view()
+            else:
+                self._space_held = True
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+        if not self._region_key(event):
             super().keyPressEvent(event)
 
-    def _finish_polygon(self):
-        if len(self._poly_pts) >= 3:
-            poly = sh.PolygonShape(self._poly_pts)
-            if poly.area() >= _MIN_AREA:
-                self.shapes.append(poly)
-                self._sel = len(self.shapes) - 1
-        self._poly_pts = []
-        self._mode = "idle"
-        self._pending_type = None
-        self.shapesChanged.emit()
-        self.selectionChanged.emit(self._sel)
-        self._render()
-
-    @staticmethod
-    def _cls_for(shape_type: str):
-        return {
-            "rect": sh.RectShape,
-            "ellipse": sh.EllipseShape,
-            "star": sh.StarShape,
-            "polygon": sh.PolygonShape,
-        }[shape_type]
+    def keyReleaseEvent(self, event):
+        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
+            self._space_held = False
+            self._view_drag = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -340,14 +255,8 @@ class RegionEditorCanvas(QLabel):
 
 
 # ──────────────────────────────────────────────
-# Mode C — frame management (CRUD + region editing)
+# Frame manager mode (CRUD + region editing)
 # ──────────────────────────────────────────────
-_SHAPE_ITEMS = [
-    ("Chữ nhật", "rect"),
-    ("Elip / Tròn", "ellipse"),
-    ("Ngôi sao", "star"),
-    ("Đa giác", "polygon"),
-]
 
 
 class FrameManager(QWidget):
@@ -454,18 +363,23 @@ class FrameManager(QWidget):
         self.canvas.selectionChanged.connect(self._on_region_selected)
         rv.addWidget(self.canvas, stretch=1)
 
-        hint = QLabel(
-            "Bấm 'Thêm vùng' rồi kéo trên khung để tạo (đa giác: bấm từng điểm, "
-            "double-click để đóng) · Bấm vào vùng để chọn · Kéo để di chuyển · "
-            "Kéo ô vuông để chỉnh kích thước · Delete để xoá vùng đang chọn."
-        )
-        hint.setStyleSheet("color:#777; font-size:11px;")
-        hint.setWordWrap(True)
-        rv.addWidget(hint)
-
+        bottom_row = QHBoxLayout()
         self.status = QLabel("")
         self.status.setStyleSheet("color:#aaa; font-size:11px;")
-        rv.addWidget(self.status)
+        bottom_row.addWidget(self.status, stretch=1)
+        btn_info = QToolButton()
+        btn_info.setText("ℹ")
+        btn_info.setFixedSize(26, 26)
+        btn_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_info.setToolTip("Hướng dẫn phím tắt")
+        btn_info.setStyleSheet(
+            "QToolButton { background:#3a3a3a; color:#aaa; border:1px solid #555;"
+            "border-radius:13px; font-size:14px; font-weight:bold; }"
+            "QToolButton:hover { background:#0078d4; color:white; border-color:#0078d4; }"
+        )
+        btn_info.clicked.connect(self._show_shortcuts)
+        bottom_row.addWidget(btn_info)
+        rv.addLayout(bottom_row)
 
         root.addWidget(right, stretch=1)
 
@@ -541,12 +455,10 @@ class FrameManager(QWidget):
             return
         path = self._current
         try:
-            os.remove(path)
+            m.delete_frame(path)
         except OSError as e:
             QMessageBox.critical(self, "Lỗi", f"Không xoá được file:\n{e}")
             return
-        m.delete_frame_meta(path)
-        fu.forget_cache(path)
         self._current = None
         self.canvas.clear()
         self.name_edit.clear()
@@ -566,6 +478,76 @@ class FrameManager(QWidget):
             self.gallery._thumbs[self._current].setToolTip(
                 name or os.path.basename(self._current))
         QMessageBox.information(self, "Đã lưu", "Đã lưu tên khung.")
+
+    # ── shortcuts dialog ─────────────────────────────────────────────────────────
+    def _show_shortcuts(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Hướng dẫn phím tắt")
+        dlg.setFixedWidth(480)
+        dlg.setStyleSheet(
+            "QDialog { background:#1e1e1e; }"
+            "QLabel { color:#ddd; font-family:'Segoe UI',Arial; }"
+        )
+        v = QVBoxLayout(dlg)
+        v.setSpacing(4)
+        v.setContentsMargins(20, 16, 20, 16)
+
+        def section(title):
+            lbl = QLabel(title)
+            lbl.setStyleSheet("color:#0078d4; font-weight:bold; font-size:12px;"
+                              "margin-top:10px; margin-bottom:2px;")
+            v.addWidget(lbl)
+
+        def row(key, desc):
+            h = QHBoxLayout()
+            h.setSpacing(12)
+            k = QLabel(key)
+            k.setFixedWidth(200)
+            k.setStyleSheet(
+                "background:#2d2d2d; color:#fff; border:1px solid #555;"
+                "border-radius:4px; padding:3px 8px; font-family:Consolas,monospace;"
+                "font-size:12px;"
+            )
+            k.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            d = QLabel(desc)
+            d.setStyleSheet("color:#ccc; font-size:12px;")
+            h.addWidget(k)
+            h.addWidget(d, stretch=1)
+            w = QWidget()
+            w.setLayout(h)
+            v.addWidget(w)
+
+        section("🔍  Điều hướng khung nhìn")
+        row("Ctrl + Lăn chuột", "Zoom in / out canvas (tâm = con trỏ)")
+        row("Giữ Space + Kéo", "Di chuyển khung nhìn (pan)")
+        row("Giữ chuột giữa + Kéo", "Di chuyển khung nhìn (pan)")
+        row("Ctrl + Space", "Fit về vừa màn hình")
+
+        section("🎨  Chỉnh sửa vùng fill")
+        row("Thêm vùng → Kéo để vẽ", "Tạo vùng mới (rect / elip / sao)")
+        row("Thêm vùng → Bấm từng điểm", "Thêm điểm đa giác")
+        row("Double-click", "Đóng đa giác")
+        row("Bấm vào vùng", "Chọn vùng")
+        row("Kéo vùng", "Di chuyển vùng")
+        row("Kéo ô vuông nhỏ", "Resize vùng")
+        row("Delete", "Xóa vùng đang chọn")
+        row("Escape", "Hủy đang vẽ")
+
+        btn = QPushButton("Đóng")
+        btn.setFixedWidth(90)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setStyleSheet(
+            "QPushButton { background:#3a3a3a; color:#ccc; border:none;"
+            "border-radius:5px; padding:6px 16px; }"
+            "QPushButton:hover { background:#0078d4; color:white; }"
+        )
+        btn.clicked.connect(dlg.accept)
+        h_close = QHBoxLayout()
+        h_close.addStretch()
+        h_close.addWidget(btn)
+        v.addSpacing(8)
+        v.addLayout(h_close)
+        dlg.exec()
 
     # ── region editing ──────────────────────────────────────────────────────────
     def _add_region(self):

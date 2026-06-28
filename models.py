@@ -106,6 +106,19 @@ def resolve_regions(path: str) -> list:
         return manual
     return [sh.shape_from_any(w) for w in fu.detect_windows(path)]
 
+
+def delete_frame(path: str):
+    """Delete a frame PNG from disk and forget all its state.
+
+    Removes the file, its metadata (display name + manual regions), its
+    auto-detect cache entry, and the in-memory image cache entry. Raises
+    OSError if the file cannot be removed.
+    """
+    os.remove(path)
+    delete_frame_meta(path)
+    fu.forget_cache(path)
+    _frame_cache.pop(path, None)
+
 # ── Last photo directory preference ──────────────────────────────────────────
 _last_photo_dir = os.path.expanduser("~")
 

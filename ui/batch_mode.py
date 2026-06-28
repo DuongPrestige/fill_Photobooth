@@ -68,6 +68,11 @@ class PhotoGrid(QListWidget):
         self.setMovement(QListView.Movement.Static)
         self.setUniformItemSizes(True)
         self.setSpacing(0)
+        # Thanh cuộn dọc LUÔN hiện + ngang LUÔN tắt: giữ bề rộng viewport ổn định,
+        # tránh vòng lặp "scrollbar hiện/ẩn → relayout → đổi bề rộng" gây giật loạn xạ
+        # khi thêm nhiều ảnh (đủ để tràn 1 trang).
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.setItemDelegate(PhotoDelegate())
         self.setStyleSheet(
@@ -75,6 +80,7 @@ class PhotoGrid(QListWidget):
             "QListWidget::item { margin:2px; }"
         )
         self.order: list[int] = []
+        self._cell = -1                 # nhớ cell size để bỏ relayout dư thừa
         self.itemClicked.connect(self._on_click)
 
     def _on_click(self, item):
@@ -106,6 +112,9 @@ class PhotoGrid(QListWidget):
     def relayout(self):
         vw = self.viewport().width()
         cell = max(48, vw // self.COLS)
+        if cell == self._cell:           # không đổi → bỏ qua, tránh layout lặp
+            return
+        self._cell = cell
         self.setGridSize(QSize(cell, cell))
         self.setIconSize(QSize(cell - 10, cell - 10))
 

@@ -105,6 +105,10 @@ Switch 3 mode (`_mode_btns` + `QStackedWidget`). Fan-out: `framesChanged → _re
 - **`windows ↔ slots ↔ _slot_imgs` song song** trong `StripCanvas` — chỉ thêm/bớt qua hook.
 - **`set_bg()` BẮT BUỘC gọi `_render()`** (pixmap cỡ-widget che stylesheet).
 - **`FrameGallery.reload()` phải DIFF** — KHÔNG `_thumbs.clear()` rồi dựng lại (gây đơ ~12s).
+- **`PhotoGrid` (batch) phải để thanh cuộn dọc AlwaysOn + ngang AlwaysOff** — nếu để Auto,
+  thêm nhiều ảnh (tràn trang) sẽ gây vòng lặp scrollbar hiện/ẩn → relayout → GIẬT loạn xạ.
+  `relayout()` có guard `_cell` để bỏ layout dư thừa. `photo_thumb` giải mã ở kích thước thu nhỏ
+  (`QImageReader.setScaledSize`) cho nhanh + tự xoay EXIF.
 - **Số ô mỗi khung là ĐỘNG** (3/4/6) — không hardcode 4 khi nhóm ảnh/tạo slot.
 - **Export chống ghi đè** — single `unique_path`, batch `_next_ptb_index`.
 - **Mixin order**: `class C(ViewportZoomMixin, RegionEditMixin, QLabel)`; gọi `_init_viewport()`

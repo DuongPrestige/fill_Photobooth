@@ -1,6 +1,24 @@
-from PyQt6.QtWidgets import QToolButton
+import os
+
+from PyQt6.QtWidgets import (
+    QToolButton, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton,
+)
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QImage
+
+
+def unique_path(path: str) -> str:
+    """Return `path` if free, else insert _1, _2, ... before the extension so
+    an existing file is never overwritten. e.g. a.png → a_1.png → a_2.png."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    i = 1
+    while True:
+        cand = f"{base}_{i}{ext}"
+        if not os.path.exists(cand):
+            return cand
+        i += 1
 
 
 def btn_style(color: str) -> str:
@@ -21,6 +39,18 @@ def line_edit_style() -> str:
     )
 
 
+def combo_style(bg: str = "#3a3a3a", fg: str = "white", border: str = "#555",
+                padding: str = "4px 8px", font_size: str | None = None) -> str:
+    """Shared QComboBox QSS. Defaults match the toolbars; FrameManager's lighter
+    layout combo passes its own bg/fg/border."""
+    fs = f" font-size:{font_size};" if font_size else ""
+    return (
+        f"QComboBox {{ background:{bg}; color:{fg}; border:1px solid {border};"
+        f"padding:{padding}; border-radius:4px;{fs} }}"
+        f"QComboBox QAbstractItemView {{ background:{bg}; color:{fg}; }}"
+    )
+
+
 def make_checkerboard(w: int, h: int) -> QPixmap:
     bg = QPixmap(w, h)
     bg.fill(Qt.GlobalColor.white)
@@ -33,6 +63,77 @@ def make_checkerboard(w: int, h: int) -> QPixmap:
             p.fillRect(col + s, row + s, s, s, checker)
     p.end()
     return bg
+
+
+def info_button(on_click, tooltip: str = "Hướng dẫn phím tắt") -> QToolButton:
+    """The circular ℹ help button used by StripEditor and FrameManager."""
+    b = QToolButton()
+    b.setText("ℹ")
+    b.setFixedSize(26, 26)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setToolTip(tooltip)
+    b.setStyleSheet(
+        "QToolButton { background:#3a3a3a; color:#aaa; border:1px solid #555;"
+        "border-radius:13px; font-size:14px; font-weight:bold; }"
+        "QToolButton:hover { background:#0078d4; color:white; border-color:#0078d4; }"
+    )
+    b.clicked.connect(on_click)
+    return b
+
+
+def show_shortcuts_dialog(parent, sections, width: int = 480):
+    """Modal keyboard-shortcut guide. `sections` is a list of
+    (title, [(key, description), ...]) — caller supplies only the content."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle("Hướng dẫn phím tắt")
+    dlg.setFixedWidth(width)
+    dlg.setStyleSheet(
+        "QDialog { background:#1e1e1e; }"
+        "QLabel { color:#ddd; font-family:'Segoe UI',Arial; }"
+    )
+    v = QVBoxLayout(dlg)
+    v.setSpacing(4)
+    v.setContentsMargins(20, 16, 20, 16)
+
+    for title, rows in sections:
+        lbl = QLabel(title)
+        lbl.setStyleSheet("color:#0078d4; font-weight:bold; font-size:12px;"
+                          "margin-top:10px; margin-bottom:2px;")
+        v.addWidget(lbl)
+        for key, desc in rows:
+            h = QHBoxLayout()
+            h.setSpacing(12)
+            k = QLabel(key)
+            k.setFixedWidth(200)
+            k.setStyleSheet(
+                "background:#2d2d2d; color:#fff; border:1px solid #555;"
+                "border-radius:4px; padding:3px 8px; font-family:Consolas,monospace;"
+                "font-size:12px;"
+            )
+            k.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            d = QLabel(desc)
+            d.setStyleSheet("color:#ccc; font-size:12px;")
+            h.addWidget(k)
+            h.addWidget(d, stretch=1)
+            w = QWidget()
+            w.setLayout(h)
+            v.addWidget(w)
+
+    btn = QPushButton("Đóng")
+    btn.setFixedWidth(90)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setStyleSheet(
+        "QPushButton { background:#3a3a3a; color:#ccc; border:none;"
+        "border-radius:5px; padding:6px 16px; }"
+        "QPushButton:hover { background:#0078d4; color:white; }"
+    )
+    btn.clicked.connect(dlg.accept)
+    h_close = QHBoxLayout()
+    h_close.addStretch()
+    h_close.addWidget(btn)
+    v.addSpacing(8)
+    v.addLayout(h_close)
+    dlg.exec()
 
 
 def photo_thumb(path: str, size: int = 72) -> QIcon | None:

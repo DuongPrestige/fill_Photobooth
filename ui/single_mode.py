@@ -11,7 +11,7 @@ from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
     delete_frame, frame_display_name,
 )
-from ui.helpers import btn_style
+from ui.helpers import btn_style, unique_path, combo_style
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
 
@@ -23,6 +23,7 @@ class SingleMode(QWidget):
     def __init__(self):
         super().__init__()
         self.item: PtbItem | None = None
+        self._last_export_dir = OUTPUT_DIR   # remember folder for the next export
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -60,11 +61,7 @@ class SingleMode(QWidget):
         self.fmt = QComboBox()
         self.fmt.addItems(["PNG", "JPG"])
         self.fmt.setFixedWidth(80)
-        self.fmt.setStyleSheet(
-            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
-            "padding:4px 8px; border-radius:4px; }"
-            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
-        )
+        self.fmt.setStyleSheet(combo_style())
         top.addWidget(self.fmt)
         self.btn_export = QPushButton("💾 Xuất ảnh")
         self.btn_export.setFixedHeight(38)
@@ -163,14 +160,17 @@ class SingleMode(QWidget):
             return
         fmt = self.fmt.currentText()
         ext = ".png" if fmt == "PNG" else ".jpg"
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        default = os.path.join(OUTPUT_DIR, "photobooth" + ext)
+        folder = self._last_export_dir if os.path.isdir(self._last_export_dir) else OUTPUT_DIR
+        os.makedirs(folder, exist_ok=True)
+        # default to a fresh, non-colliding name so repeated exports don't overwrite
+        default = unique_path(os.path.join(folder, "photobooth" + ext))
         save_path, _ = QFileDialog.getSaveFileName(
             self, "Lưu ảnh", default,
             "PNG Image (*.png)" if fmt == "PNG" else "JPEG Image (*.jpg)"
         )
         if not save_path:
             return
+        self._last_export_dir = os.path.dirname(save_path)
         img = render_item(self.item, fmt)
         if img is None:
             QMessageBox.critical(self, "Lỗi", "Không thể tạo ảnh.")

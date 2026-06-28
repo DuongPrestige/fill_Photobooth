@@ -89,10 +89,12 @@ class Shape:
 
 
 # ──────────────────────────────────────────────
-# Rectangle (backward-compatible default)
+# Bounding-box shapes (rect + ellipse share storage + editor helpers)
 # ──────────────────────────────────────────────
-class RectShape(Shape):
-    type = "rect"
+class _BBoxShape(Shape):
+    """Shape stored as an axis-aligned bbox (x0,y0,x1,y1). Subclasses set
+    `type` and override `contains` / `clip_path` (the actual outline). Storage,
+    bounds, move/resize handles and (de)serialization are shared."""
 
     def __init__(self, x0, y0, x1, y1):
         self.x0, self.y0, self.x1, self.y1 = _norm(x0, y0, x1, y1)
@@ -100,16 +102,8 @@ class RectShape(Shape):
     def bounds(self):
         return self.x0, self.y0, self.x1, self.y1
 
-    def contains(self, x, y):
-        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
-
-    def clip_path(self):
-        p = QPainterPath()
-        p.addRect(QRectF(self.x0, self.y0, self.x1 - self.x0, self.y1 - self.y0))
-        return p
-
     def to_dict(self):
-        return {"type": "rect", "x0": self.x0, "y0": self.y0,
+        return {"type": self.type, "x0": self.x0, "y0": self.y0,
                 "x1": self.x1, "y1": self.y1}
 
     def translate(self, dx, dy):
@@ -136,17 +130,20 @@ class RectShape(Shape):
         return cls(x0, y0, x1, y1)
 
 
-# ──────────────────────────────────────────────
-# Ellipse / circle (stored as bbox)
-# ──────────────────────────────────────────────
-class EllipseShape(Shape):
+class RectShape(_BBoxShape):
+    type = "rect"
+
+    def contains(self, x, y):
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+    def clip_path(self):
+        p = QPainterPath()
+        p.addRect(QRectF(self.x0, self.y0, self.x1 - self.x0, self.y1 - self.y0))
+        return p
+
+
+class EllipseShape(_BBoxShape):
     type = "ellipse"
-
-    def __init__(self, x0, y0, x1, y1):
-        self.x0, self.y0, self.x1, self.y1 = _norm(x0, y0, x1, y1)
-
-    def bounds(self):
-        return self.x0, self.y0, self.x1, self.y1
 
     def contains(self, x, y):
         rx = (self.x1 - self.x0) / 2.0
@@ -164,32 +161,6 @@ class EllipseShape(Shape):
         p.addEllipse(QRectF(self.x0, self.y0,
                             self.x1 - self.x0, self.y1 - self.y0))
         return p
-
-    def to_dict(self):
-        return {"type": "ellipse", "x0": self.x0, "y0": self.y0,
-                "x1": self.x1, "y1": self.y1}
-
-    def translate(self, dx, dy):
-        self.x0 += dx; self.y0 += dy; self.x1 += dx; self.y1 += dy
-
-    def handles(self):
-        return [(self.x0, self.y0), (self.x1, self.y0),
-                (self.x1, self.y1), (self.x0, self.y1)]
-
-    def move_handle(self, i, x, y):
-        if i == 0:
-            self.x0, self.y0 = x, y
-        elif i == 1:
-            self.x1, self.y0 = x, y
-        elif i == 2:
-            self.x1, self.y1 = x, y
-        elif i == 3:
-            self.x0, self.y1 = x, y
-        self.x0, self.y0, self.x1, self.y1 = _norm(self.x0, self.y0, self.x1, self.y1)
-
-    @classmethod
-    def from_bbox(cls, x0, y0, x1, y1):
-        return cls(x0, y0, x1, y1)
 
 
 # ──────────────────────────────────────────────

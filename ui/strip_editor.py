@@ -2,13 +2,13 @@ import math
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QToolButton, QFileDialog, QComboBox, QDialog,
+    QSlider, QToolButton, QFileDialog, QComboBox,
 )
 from PyQt6.QtCore import Qt
 
 from constants import ZOOM_MAX, ACCENT
 from models import PtbItem, last_photo_dir, remember_photo_dir
-from ui.helpers import btn_style
+from ui.helpers import btn_style, combo_style, info_button, show_shortcuts_dialog
 from ui.strip_canvas import StripCanvas
 from ui.region_edit import _SHAPE_ITEMS
 
@@ -56,18 +56,7 @@ class StripEditor(QWidget):
             self._bg_swatches.append((b, color))
             bg_row.addWidget(b)
         bg_row.addStretch()
-        btn_info = QToolButton()
-        btn_info.setText("ℹ")
-        btn_info.setFixedSize(26, 26)
-        btn_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_info.setToolTip("Hướng dẫn phím tắt")
-        btn_info.setStyleSheet(
-            "QToolButton { background:#3a3a3a; color:#aaa; border:1px solid #555;"
-            "border-radius:13px; font-size:14px; font-weight:bold; }"
-            "QToolButton:hover { background:#0078d4; color:white; border-color:#0078d4; }"
-        )
-        btn_info.clicked.connect(self._show_shortcuts)
-        bg_row.addWidget(btn_info)
+        bg_row.addWidget(info_button(self._show_shortcuts))
         v.addLayout(bg_row)
         self._set_bg("#000000")
 
@@ -115,11 +104,7 @@ class StripEditor(QWidget):
         for label, _ in _SHAPE_ITEMS:
             self.shape_combo.addItem(label)
         self.shape_combo.setFixedWidth(110)
-        self.shape_combo.setStyleSheet(
-            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
-            "padding:4px 8px; border-radius:4px; }"
-            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
-        )
+        self.shape_combo.setStyleSheet(combo_style())
         rrow.addWidget(self.shape_combo)
         self.btn_add_region = QPushButton("➕ Thêm vùng")
         self.btn_add_region.clicked.connect(self._add_region)
@@ -155,77 +140,27 @@ class StripEditor(QWidget):
         self.btn_mode_region.setStyleSheet(on if region else off)
 
     def _show_shortcuts(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Hướng dẫn phím tắt")
-        dlg.setFixedWidth(480)
-        dlg.setStyleSheet(
-            "QDialog { background:#1e1e1e; }"
-            "QLabel { color:#ddd; font-family:'Segoe UI',Arial; }"
-        )
-        v = QVBoxLayout(dlg)
-        v.setSpacing(4)
-        v.setContentsMargins(20, 16, 20, 16)
-
-        def section(title):
-            lbl = QLabel(title)
-            lbl.setStyleSheet("color:#0078d4; font-weight:bold; font-size:12px;"
-                              "margin-top:10px; margin-bottom:2px;")
-            v.addWidget(lbl)
-
-        def row(key, desc):
-            h = QHBoxLayout()
-            h.setSpacing(12)
-            k = QLabel(key)
-            k.setFixedWidth(200)
-            k.setStyleSheet(
-                "background:#2d2d2d; color:#fff; border:1px solid #555;"
-                "border-radius:4px; padding:3px 8px; font-family:Consolas,monospace;"
-                "font-size:12px;"
-            )
-            k.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            d = QLabel(desc)
-            d.setStyleSheet("color:#ccc; font-size:12px;")
-            h.addWidget(k)
-            h.addWidget(d, stretch=1)
-            w = QWidget()
-            w.setLayout(h)
-            v.addWidget(w)
-
-        section("🖼  Chỉnh ảnh trong ô")
-        row("Bấm vào ô", "Chọn ô")
-        row("Kéo chuột trái", "Di chuyển ảnh trong ô")
-        row("Lăn chuột", "Zoom in / out ảnh trong ô")
-
-        section("🔍  Điều hướng khung nhìn")
-        row("Ctrl + Lăn chuột", "Zoom in / out toàn bộ strip (tâm = con trỏ)")
-        row("Giữ Space + Kéo", "Di chuyển khung nhìn (pan)")
-        row("Giữ chuột giữa + Kéo", "Di chuyển khung nhìn (pan)")
-        row("Ctrl + Space", "Fit về vừa màn hình")
-
-        section("🎨  Chế độ Sửa vùng")
-        row("Kéo để vẽ", "Tạo vùng mới (rect / elip / sao)")
-        row("Bấm từng điểm", "Thêm điểm đa giác")
-        row("Double-click", "Đóng đa giác")
-        row("Kéo vùng / handle", "Di chuyển / resize vùng")
-        row("Delete", "Xóa vùng đang chọn")
-        row("Escape", "Hủy đang vẽ")
-
-        btn = QPushButton("Đóng")
-        btn.setFixedWidth(90)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setStyleSheet(
-            "QPushButton { background:#3a3a3a; color:#ccc; border:none;"
-            "border-radius:5px; padding:6px 16px; }"
-            "QPushButton:hover { background:#0078d4; color:white; }"
-        )
-        btn.clicked.connect(dlg.accept)
-        h_close = QHBoxLayout()
-        h_close.addStretch()
-        h_close.addWidget(btn)
-        v.addSpacing(8)
-        v.addLayout(h_close)
-
-        dlg.exec()
+        show_shortcuts_dialog(self, [
+            ("🖼  Chỉnh ảnh trong ô", [
+                ("Bấm vào ô", "Chọn ô"),
+                ("Kéo chuột trái", "Di chuyển ảnh trong ô"),
+                ("Lăn chuột", "Zoom in / out ảnh trong ô"),
+            ]),
+            ("🔍  Điều hướng khung nhìn", [
+                ("Ctrl + Lăn chuột", "Zoom in / out toàn bộ strip (tâm = con trỏ)"),
+                ("Giữ Space + Kéo", "Di chuyển khung nhìn (pan)"),
+                ("Giữ chuột giữa + Kéo", "Di chuyển khung nhìn (pan)"),
+                ("Ctrl + Space", "Fit về vừa màn hình"),
+            ]),
+            ("🎨  Chế độ Sửa vùng", [
+                ("Kéo để vẽ", "Tạo vùng mới (rect / elip / sao)"),
+                ("Bấm từng điểm", "Thêm điểm đa giác"),
+                ("Double-click", "Đóng đa giác"),
+                ("Kéo vùng / handle", "Di chuyển / resize vùng"),
+                ("Delete", "Xóa vùng đang chọn"),
+                ("Escape", "Hủy đang vẽ"),
+            ]),
+        ])
 
     def _add_region(self):
         shape_type = _SHAPE_ITEMS[self.shape_combo.currentIndex()][1]

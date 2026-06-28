@@ -7,9 +7,10 @@ from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QTransform
 from constants import ACCENT, ZOOM_MIN, ZOOM_MAX
 from models import PtbItem, Slot, cached_frame, set_manual_regions
 from ui.region_edit import RegionEditMixin
+from ui.viewport_zoom import ViewportZoomMixin
 
 
-class StripCanvas(RegionEditMixin, QLabel):
+class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     """Interactive canvas for composing a strip.
 
     Two modes (toggled by StripEditor via set_region_mode):
@@ -22,6 +23,7 @@ class StripCanvas(RegionEditMixin, QLabel):
     def __init__(self):
         super().__init__()
         self._init_region_edit()
+        self._init_viewport()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(360, 560)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -45,14 +47,6 @@ class StripCanvas(RegionEditMixin, QLabel):
         self._drag = None
         self._drag_dx0 = 0.0
         self._drag_dy0 = 0.0
-
-        # canvas view zoom (Ctrl+Scroll to zoom, Ctrl+Space to fit, middle/Space+drag to pan)
-        self._view_zoom = 1.0
-        self._view_pan_x = 0.0
-        self._view_pan_y = 0.0
-        self._view_drag = None
-        self._view_drag_pan0 = (0.0, 0.0)
-        self._space_held = False
 
     def _apply_bg(self):
         txt = "#888" if self._bg != "#ffffff" else "#666"
@@ -149,25 +143,8 @@ class StripCanvas(RegionEditMixin, QLabel):
             for s, img in zip(self.item.slots, self._slot_imgs)
         ]
 
-    # ── canvas view zoom helpers ──────────────────────────────────────────────
-    def reset_view(self):
-        """Fit strip to widget (Ctrl+Space)."""
-        self._view_zoom = 1.0
-        self._view_pan_x = 0.0
-        self._view_pan_y = 0.0
-        self._render()
-
-    def _clamp_view_pan(self, disp_w: int, disp_h: int, ww: int, wh: int):
-        if disp_w <= ww:
-            self._view_pan_x = 0.0
-        else:
-            limit = (disp_w - ww) / 2.0
-            self._view_pan_x = max(-limit, min(limit, self._view_pan_x))
-        if disp_h <= wh:
-            self._view_pan_y = 0.0
-        else:
-            limit = (disp_h - wh) / 2.0
-            self._view_pan_y = max(-limit, min(limit, self._view_pan_y))
+    # viewport zoom/pan (reset_view, _clamp_view_pan, _widget_to_frame) comes
+    # from ViewportZoomMixin
 
     def _render(self):
         if self.item is None or self._frame_img is None:
@@ -230,10 +207,7 @@ class StripCanvas(RegionEditMixin, QLabel):
                 p.setPen(QColor(255, 200, 60))
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, f"Ô {i+1}\n(trống)")
 
-    # ── coordinate helpers ────────────────────────────────────────────────────
-    def _widget_to_frame(self, pos) -> tuple[float, float]:
-        return (pos.x() - self._ox) / self._scale, (pos.y() - self._oy) / self._scale
-
+    # ── coordinate helpers (_widget_to_frame from ViewportZoomMixin) ──────────
     def _slot_at(self, fx: float, fy: float) -> int:
         # topmost shape wins (iterate in reverse so later/overlapping wins)
         for i in reversed(range(len(self.item.windows))):
@@ -258,14 +232,9 @@ class StripCanvas(RegionEditMixin, QLabel):
         s.dx = max(-half_x, min(half_x, s.dx))
         s.dy = max(-half_y, min(half_y, s.dy))
 
-    # ── events ────────────────────────────────────────────────────────────────
+    # ── events (viewport nav from ViewportZoomMixin, then region/photo) ───────
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton or (
-                event.button() == Qt.MouseButton.LeftButton and self._space_held):
-            self._view_drag = event.pos()
-            self._view_drag_pan0 = (self._view_pan_x, self._view_pan_y)
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+        if self._view_mouse_press(event):
             return
         if self.item is None:
             return
@@ -286,11 +255,7 @@ class StripCanvas(RegionEditMixin, QLabel):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self, event):
-        if self._view_drag is not None:
-            delta = event.pos() - self._view_drag
-            self._view_pan_x = self._view_drag_pan0[0] + delta.x()
-            self._view_pan_y = self._view_drag_pan0[1] + delta.y()
-            self._render()
+        if self._view_mouse_move(event):
             return
         if self._region_mode:
             self._region_mouse_move(event)
@@ -304,13 +269,7 @@ class StripCanvas(RegionEditMixin, QLabel):
             self._render()
 
     def mouseReleaseEvent(self, event):
-        if self._view_drag is not None and (
-                event.button() == Qt.MouseButton.MiddleButton or
-                (event.button() == Qt.MouseButton.LeftButton and self._space_held)):
-            self._view_drag = None
-            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space_held
-                           else Qt.CursorShape.ArrowCursor)
-            event.accept()
+        if self._view_mouse_release(event):
             return
         if self._region_mode:
             self._region_mouse_release(event)
@@ -325,18 +284,9 @@ class StripCanvas(RegionEditMixin, QLabel):
     def wheelEvent(self, event):
         if self._region_mode:
             return
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            # Ctrl+Scroll → canvas view zoom toward cursor position
-            factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-            pos = event.position()
-            cx = pos.x() - self.width() / 2.0
-            cy = pos.y() - self.height() / 2.0
-            self._view_pan_x = cx + factor * (self._view_pan_x - cx)
-            self._view_pan_y = cy + factor * (self._view_pan_y - cy)
-            self._view_zoom = max(0.5, min(6.0, self._view_zoom * factor))
-            self._render()
-            event.accept()
-        elif self._sel >= 0 and self.item and self.item.slots[self._sel].path:
+        if self._view_wheel(event):          # Ctrl+Scroll → view zoom to cursor
+            return
+        if self._sel >= 0 and self.item and self.item.slots[self._sel].path:
             # plain scroll → photo zoom for selected slot
             s = self.item.slots[self._sel]
             s.zoom *= 1.1 if event.angleDelta().y() > 0 else 0.9
@@ -348,22 +298,12 @@ class StripCanvas(RegionEditMixin, QLabel):
     def keyPressEvent(self, event):
         if self._region_mode and self.item is not None and self._region_key(event):
             return
-        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.reset_view()
-            else:
-                self._space_held = True
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
-            event.accept()
+        if self._view_key_press(event):
             return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event):
-        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-            self._space_held = False
-            self._view_drag = None          # cancel any in-progress space-pan
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            event.accept()
+        if self._view_key_release(event):
             return
         super().keyReleaseEvent(event)
 

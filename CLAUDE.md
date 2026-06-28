@@ -46,21 +46,23 @@ main.py                 Entry point — import constants, ui.main_window
 ```
 main.py                 Entry point: tạo QApplication, MainWindow, chạy event loop
 constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, ACCENT, GREEN, ZOOM_*, OV_*
-shapes.py               Shape + RectShape/EllipseShape/StarShape/PolygonShape, shape_from_any()
+shapes.py               Shape → _BBoxShape → RectShape/EllipseShape; StarShape; PolygonShape; shape_from_any()
 models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
                         LAYOUTS, get_layout(), set_layout(), guess_layout()
 frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), forget_cache()
 
 ui/
   __init__.py
-  helpers.py            btn_style(), line_edit_style(), photo_thumb(), make_checkerboard()
+  helpers.py            btn_style(), line_edit_style(), combo_style(), photo_thumb(),
+                        make_checkerboard(), unique_path(), info_button(), show_shortcuts_dialog()
   region_edit.py        RegionEditMixin ← state machine sửa vùng dùng chung; _SHAPE_ITEMS, _cls_for
+  viewport_zoom.py      ViewportZoomMixin ← zoom/pan khung nhìn dùng chung (2 canvas)
   frame_gallery.py      FrameThumb, FrameGallery (reload(), refresh_layout_tags(), chip filter)
-  strip_canvas.py       StripCanvas  ← canvas ghép ảnh + viewport zoom; mix RegionEditMixin
+  strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix ViewportZoomMixin + RegionEditMixin
   strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + nút ℹ phím tắt
   single_mode.py        SingleMode    ← ghép 1 PTB (+ nút Xóa khung)
   batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
-  frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung + sửa vùng + viewport zoom
+  frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung; mix ViewportZoomMixin + RegionEditMixin
                         Signals: framesChanged, layoutChanged
   main_window.py        MainWindow    ← switch 3 mode + fan-out reload/refresh gallery
 ```
@@ -78,12 +80,13 @@ shapes ────────────────────────�
 models          ← constants, frame_utils, shapes
 ui/helpers      ← (chỉ PyQt6)
 ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
+ui/viewport_zoom ← (chỉ PyQt6; controller thuần, KHÔNG import models)
 ui/frame_gallery ← constants, models, ui.helpers       ← models (cho layout filter)
-ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit
-ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas, ui.region_edit
+ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit, ui.viewport_zoom
+ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
 ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor
-ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit
+ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit, ui.viewport_zoom
 ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
 main             ← constants, ui.main_window
 ```
@@ -141,9 +144,14 @@ FrameManager rồi Lưu (xem mục Fill region resolution) thì số ô mới đ
 ### Viewport zoom (Canvas navigation)
 
 Zoom/pan toàn bộ khung nhìn canvas — **KHÔNG** liên quan đến zoom ảnh trong ô.
-Có ở cả `StripCanvas` (ghép ảnh) và `RegionEditorCanvas` (FrameManager).
+Logic nằm ở **`ui/viewport_zoom.py :: ViewportZoomMixin`**, mix vào cả `StripCanvas`
+và `RegionEditorCanvas`. Host gọi `self._init_viewport()` trong `__init__`, gọi
+`self._clamp_view_pan(...)` trong `_render`, và route event qua các helper
+`_view_mouse_press/move/release`, `_view_wheel`, `_view_key_press/release`
+(mỗi helper trả `True` nếu đã xử lý → host fallback sang logic riêng khi `False`).
+`reset_view()` và `_widget_to_frame()` cũng do mixin cung cấp.
 
-**State (trong cả hai canvas):**
+**State (mixin sở hữu, dùng chung):**
 ```python
 _view_zoom: float = 1.0        # hệ số zoom canvas (0.5 – 6.0)
 _view_pan_x: float = 0.0       # pan offset tính bằng widget pixel
@@ -336,10 +344,33 @@ Với hàng trăm khung, dựng lại thumbnail là điểm nghẽn chính. Hai 
   1 PTB không lây sang PTB khác cùng khung.
 - MainWindow `_reload_all_galleries()` nối với `framesChanged` của mọi mode.
 
+### Tái sử dụng code (DÙNG, đừng inline lại)
+
+Trước khi viết QSS/dialog/canvas-logic mới, kiểm tra các điểm dùng chung sau:
+
+- **Mixin canvas**: `ViewportZoomMixin` (zoom/pan khung nhìn) + `RegionEditMixin` (sửa vùng).
+  Canvas mới mix vào theo thứ tự `class C(ViewportZoomMixin, RegionEditMixin, QLabel)`;
+  gọi `_init_viewport()` + `_init_region_edit()` trong `__init__`. Cả hai là controller
+  thuần — KHÔNG import `models`; host nối qua hook.
+- **Kế thừa Shape**: hình mới dạng bbox kế thừa `_BBoxShape` (chỉ override
+  `contains`/`clip_path` + đặt `type`); hình tự do kế thừa thẳng `Shape`.
+- **Helpers UI dùng chung** (`ui/helpers.py`): `btn_style()`, `line_edit_style()`,
+  `combo_style()` (QComboBox), `info_button(cb)` (nút ℹ), `show_shortcuts_dialog(parent, sections)`
+  (popup phím tắt theo dữ liệu), `unique_path()` (chống ghi đè), `make_checkerboard()`.
+  KHÔNG dán lại QSS combo/nút ℹ hay dựng lại dialog phím tắt bằng tay.
+
 ### Output
 
-- Single export: `output/photobooth.png` (hoặc `.jpg`)
-- Batch export: `output/PTB_001.png`, `PTB_002.png`, ...
+- Single export: hộp thoại lưu mặc định tên `photobooth.png` (hoặc `.jpg`) trong thư mục
+  xuất gần nhất (`SingleMode._last_export_dir`, khởi đầu `output/`). Tên mặc định đi qua
+  `helpers.unique_path()` → tự thêm `_1/_2/...` nếu trùng, **không đè file cũ**. Sau khi lưu,
+  nhớ lại thư mục đó cho lần xuất sau.
+- Batch export: `PTB_<N>.png/.jpg` vào thư mục chọn. `N` bắt đầu từ
+  `_next_ptb_index(folder)` = (số PTB lớn nhất đang có trong thư mục) + 1 → lần xuất sau **nối
+  tiếp số**, không ghi đè lần trước.
+
+> ⚠ Bất biến: mọi đường xuất file phải chống ghi đè — single dùng `unique_path`, batch dùng
+> `_next_ptb_index`. KHÔNG xuất ra tên cố định.
 
 ---
 

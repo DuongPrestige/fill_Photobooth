@@ -3,7 +3,7 @@ import shutil
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
-    QFileDialog, QMessageBox, QLineEdit, QSizePolicy, QToolButton, QDialog,
+    QFileDialog, QMessageBox, QLineEdit, QSizePolicy, QToolButton,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap, QPainter, QImage, QColor
@@ -12,15 +12,19 @@ import frame_utils as fu
 import shapes as sh
 import models as m
 from constants import ACCENT, GREEN, FRAMES_DIR
-from ui.helpers import btn_style, line_edit_style, make_checkerboard
+from ui.helpers import (
+    btn_style, line_edit_style, make_checkerboard, combo_style,
+    info_button, show_shortcuts_dialog,
+)
 from ui.frame_gallery import FrameGallery
 from ui.region_edit import RegionEditMixin, _SHAPE_ITEMS
+from ui.viewport_zoom import ViewportZoomMixin
 
 
 # ──────────────────────────────────────────────
 # Interactive region editor canvas
 # ──────────────────────────────────────────────
-class RegionEditorCanvas(RegionEditMixin, QLabel):
+class RegionEditorCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     """Edit fill regions on a frame: add / move / resize / delete shapes.
 
     Region-editing behavior lives in RegionEditMixin; this host owns a flat
@@ -33,6 +37,7 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
     def __init__(self):
         super().__init__()
         self._init_region_edit()
+        self._init_viewport()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(360, 560)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -47,18 +52,10 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         self.shapes: list = []
         self._sel = -1
 
-        # display mapping
+        # display mapping (set in _render)
         self._scale = 1.0
         self._ox = 0.0
         self._oy = 0.0
-
-        # viewport zoom (Ctrl+Scroll to zoom, Space+drag / middle-drag to pan, Ctrl+Space to fit)
-        self._view_zoom = 1.0
-        self._view_pan_x = 0.0
-        self._view_pan_y = 0.0
-        self._view_drag = None
-        self._view_drag_pan0 = (0.0, 0.0)
-        self._space_held = False
 
     # ── load / clear ─────────────────────────────────────────────────────────
     def load_frame(self, path: str):
@@ -127,26 +124,6 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         self.shapesChanged.emit()
         self._render()
 
-    # ── viewport zoom helpers ─────────────────────────────────────────────────
-    def reset_view(self):
-        """Fit frame to widget (Ctrl+Space)."""
-        self._view_zoom = 1.0
-        self._view_pan_x = 0.0
-        self._view_pan_y = 0.0
-        self._render()
-
-    def _clamp_view_pan(self, disp_w: int, disp_h: int, ww: int, wh: int):
-        if disp_w <= ww:
-            self._view_pan_x = 0.0
-        else:
-            limit = (disp_w - ww) / 2.0
-            self._view_pan_x = max(-limit, min(limit, self._view_pan_x))
-        if disp_h <= wh:
-            self._view_pan_y = 0.0
-        else:
-            limit = (disp_h - wh) / 2.0
-            self._view_pan_y = max(-limit, min(limit, self._view_pan_y))
-
     # ── rendering ──────────────────────────────────────────────────────────────
     def _render(self):
         if self._frame_img is None:
@@ -191,39 +168,19 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         p.end()
         self.setPixmap(pix)
 
-    # ── coordinate helper ────────────────────────────────────────────────────────
-    def _widget_to_frame(self, pos):
-        return ((pos.x() - self._ox) / self._scale,
-                (pos.y() - self._oy) / self._scale)
-
-    # ── events ───────────────────────────────────────────────────────────────────
+    # ── events (viewport nav handled by ViewportZoomMixin, else region edit) ──────
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.MiddleButton or (
-                event.button() == Qt.MouseButton.LeftButton and self._space_held):
-            self._view_drag = event.pos()
-            self._view_drag_pan0 = (self._view_pan_x, self._view_pan_y)
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+        if self._view_mouse_press(event):
             return
         self._region_mouse_press(event)
 
     def mouseMoveEvent(self, event):
-        if self._view_drag is not None:
-            delta = event.pos() - self._view_drag
-            self._view_pan_x = self._view_drag_pan0[0] + delta.x()
-            self._view_pan_y = self._view_drag_pan0[1] + delta.y()
-            self._render()
+        if self._view_mouse_move(event):
             return
         self._region_mouse_move(event)
 
     def mouseReleaseEvent(self, event):
-        if self._view_drag is not None and (
-                event.button() == Qt.MouseButton.MiddleButton or
-                (event.button() == Qt.MouseButton.LeftButton and self._space_held)):
-            self._view_drag = None
-            self.setCursor(Qt.CursorShape.OpenHandCursor if self._space_held
-                           else Qt.CursorShape.ArrowCursor)
-            event.accept()
+        if self._view_mouse_release(event):
             return
         self._region_mouse_release(event)
 
@@ -231,35 +188,16 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         self._region_double_click(event)
 
     def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
-            pos = event.position()
-            cx = pos.x() - self.width() / 2.0
-            cy = pos.y() - self.height() / 2.0
-            self._view_pan_x = cx + factor * (self._view_pan_x - cx)
-            self._view_pan_y = cy + factor * (self._view_pan_y - cy)
-            self._view_zoom = max(0.5, min(6.0, self._view_zoom * factor))
-            self._render()
-            event.accept()
+        self._view_wheel(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self.reset_view()
-            else:
-                self._space_held = True
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
-            event.accept()
+        if self._view_key_press(event):
             return
         if not self._region_key(event):
             super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event):
-        if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-            self._space_held = False
-            self._view_drag = None
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            event.accept()
+        if self._view_key_release(event):
             return
         super().keyReleaseEvent(event)
 
@@ -337,9 +275,8 @@ class FrameManager(QWidget):
         self.layout_combo.setEnabled(False)
         self.layout_combo.currentIndexChanged.connect(self._save_layout)
         self.layout_combo.setStyleSheet(
-            "QComboBox { background:#2a2a2a; color:#ccc; border:1px solid #444;"
-            "padding:3px 6px; border-radius:4px; font-size:11px; }"
-            "QComboBox QAbstractItemView { background:#2a2a2a; color:#ccc; }"
+            combo_style(bg="#2a2a2a", fg="#ccc", border="#444",
+                        padding="3px 6px", font_size="11px")
         )
         layout_row.addWidget(self.layout_combo, stretch=1)
         self.b_guess_layout = QPushButton("🔍 Tự đoán")
@@ -365,11 +302,7 @@ class FrameManager(QWidget):
         for label, _ in _SHAPE_ITEMS:
             self.shape_combo.addItem(label)
         self.shape_combo.setFixedWidth(110)
-        self.shape_combo.setStyleSheet(
-            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
-            "padding:4px 8px; border-radius:4px; }"
-            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
-        )
+        self.shape_combo.setStyleSheet(combo_style())
         bar.addWidget(self.shape_combo)
 
         self.b_add = QPushButton("➕ Thêm vùng")
@@ -425,18 +358,7 @@ class FrameManager(QWidget):
             self._bg_swatches.append((b, value))
             bottom_row.addWidget(b)
 
-        btn_info = QToolButton()
-        btn_info.setText("ℹ")
-        btn_info.setFixedSize(26, 26)
-        btn_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_info.setToolTip("Hướng dẫn phím tắt")
-        btn_info.setStyleSheet(
-            "QToolButton { background:#3a3a3a; color:#aaa; border:1px solid #555;"
-            "border-radius:13px; font-size:14px; font-weight:bold; }"
-            "QToolButton:hover { background:#0078d4; color:white; border-color:#0078d4; }"
-        )
-        btn_info.clicked.connect(self._show_shortcuts)
-        bottom_row.addWidget(btn_info)
+        bottom_row.addWidget(info_button(self._show_shortcuts))
         rv.addLayout(bottom_row)
         self._set_bg("checker")
 
@@ -571,73 +493,24 @@ class FrameManager(QWidget):
 
     # ── shortcuts dialog ─────────────────────────────────────────────────────────
     def _show_shortcuts(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Hướng dẫn phím tắt")
-        dlg.setFixedWidth(480)
-        dlg.setStyleSheet(
-            "QDialog { background:#1e1e1e; }"
-            "QLabel { color:#ddd; font-family:'Segoe UI',Arial; }"
-        )
-        v = QVBoxLayout(dlg)
-        v.setSpacing(4)
-        v.setContentsMargins(20, 16, 20, 16)
-
-        def section(title):
-            lbl = QLabel(title)
-            lbl.setStyleSheet("color:#0078d4; font-weight:bold; font-size:12px;"
-                              "margin-top:10px; margin-bottom:2px;")
-            v.addWidget(lbl)
-
-        def row(key, desc):
-            h = QHBoxLayout()
-            h.setSpacing(12)
-            k = QLabel(key)
-            k.setFixedWidth(200)
-            k.setStyleSheet(
-                "background:#2d2d2d; color:#fff; border:1px solid #555;"
-                "border-radius:4px; padding:3px 8px; font-family:Consolas,monospace;"
-                "font-size:12px;"
-            )
-            k.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            d = QLabel(desc)
-            d.setStyleSheet("color:#ccc; font-size:12px;")
-            h.addWidget(k)
-            h.addWidget(d, stretch=1)
-            w = QWidget()
-            w.setLayout(h)
-            v.addWidget(w)
-
-        section("🔍  Điều hướng khung nhìn")
-        row("Ctrl + Lăn chuột", "Zoom in / out canvas (tâm = con trỏ)")
-        row("Giữ Space + Kéo", "Di chuyển khung nhìn (pan)")
-        row("Giữ chuột giữa + Kéo", "Di chuyển khung nhìn (pan)")
-        row("Ctrl + Space", "Fit về vừa màn hình")
-
-        section("🎨  Chỉnh sửa vùng fill")
-        row("Thêm vùng → Kéo để vẽ", "Tạo vùng mới (rect / elip / sao)")
-        row("Thêm vùng → Bấm từng điểm", "Thêm điểm đa giác")
-        row("Double-click", "Đóng đa giác")
-        row("Bấm vào vùng", "Chọn vùng")
-        row("Kéo vùng", "Di chuyển vùng")
-        row("Kéo ô vuông nhỏ", "Resize vùng")
-        row("Delete", "Xóa vùng đang chọn")
-        row("Escape", "Hủy đang vẽ")
-
-        btn = QPushButton("Đóng")
-        btn.setFixedWidth(90)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setStyleSheet(
-            "QPushButton { background:#3a3a3a; color:#ccc; border:none;"
-            "border-radius:5px; padding:6px 16px; }"
-            "QPushButton:hover { background:#0078d4; color:white; }"
-        )
-        btn.clicked.connect(dlg.accept)
-        h_close = QHBoxLayout()
-        h_close.addStretch()
-        h_close.addWidget(btn)
-        v.addSpacing(8)
-        v.addLayout(h_close)
-        dlg.exec()
+        show_shortcuts_dialog(self, [
+            ("🔍  Điều hướng khung nhìn", [
+                ("Ctrl + Lăn chuột", "Zoom in / out canvas (tâm = con trỏ)"),
+                ("Giữ Space + Kéo", "Di chuyển khung nhìn (pan)"),
+                ("Giữ chuột giữa + Kéo", "Di chuyển khung nhìn (pan)"),
+                ("Ctrl + Space", "Fit về vừa màn hình"),
+            ]),
+            ("🎨  Chỉnh sửa vùng fill", [
+                ("Thêm vùng → Kéo để vẽ", "Tạo vùng mới (rect / elip / sao)"),
+                ("Thêm vùng → Bấm từng điểm", "Thêm điểm đa giác"),
+                ("Double-click", "Đóng đa giác"),
+                ("Bấm vào vùng", "Chọn vùng"),
+                ("Kéo vùng", "Di chuyển vùng"),
+                ("Kéo ô vuông nhỏ", "Resize vùng"),
+                ("Delete", "Xóa vùng đang chọn"),
+                ("Escape", "Hủy đang vẽ"),
+            ]),
+        ])
 
     def _set_bg(self, value: str):
         self.canvas.set_bg(value)

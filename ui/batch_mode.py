@@ -1,4 +1,5 @@
 import os
+import re
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
@@ -17,7 +18,7 @@ from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
 )
 from shapes import shape_from_any
-from ui.helpers import btn_style, photo_thumb
+from ui.helpers import btn_style, photo_thumb, combo_style
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
 
@@ -423,9 +424,7 @@ class BatchMode(QWidget):
         self.batch_fmt.addItems(["PNG", "JPG"])
         self.batch_fmt.setFixedWidth(80)
         self.batch_fmt.setStyleSheet(
-            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
-            "padding:4px 8px; border-radius:4px; }"
-            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
+            combo_style()
         )
         bar.addWidget(self.batch_fmt)
         b_export = QPushButton("💾 Xuất tất cả")
@@ -536,6 +535,21 @@ class BatchMode(QWidget):
         self.stack.setCurrentIndex(1)
 
     # ── batch export ──────────────────────────────────────────────────────────
+    @staticmethod
+    def _next_ptb_index(folder: str) -> int:
+        """1 + highest N among existing 'PTB_<N>.<ext>' files, so a new export
+        run continues numbering instead of overwriting a previous run."""
+        pat = re.compile(r"^PTB_(\d+)\.\w+$", re.IGNORECASE)
+        mx = 0
+        try:
+            for f in os.listdir(folder):
+                mobj = pat.match(f)
+                if mobj:
+                    mx = max(mx, int(mobj.group(1)))
+        except OSError:
+            pass
+        return mx + 1
+
     def _export_all(self):
         if not self.items:
             return
@@ -547,6 +561,9 @@ class BatchMode(QWidget):
             return
         fmt = self.batch_fmt.currentText()
         ext = ".png" if fmt == "PNG" else ".jpg"
+        # continue numbering after any PTB_NNN already in the folder so a second
+        # export run never overwrites files from a previous one
+        start = self._next_ptb_index(folder)
         prog = QProgressDialog("Đang xuất...", "Huỷ", 0, len(self.items), self)
         prog.setWindowModality(Qt.WindowModality.WindowModal)
         prog.setMinimumDuration(0)
@@ -558,7 +575,7 @@ class BatchMode(QWidget):
             prog.setLabelText(f"Đang xuất PTB {i+1}/{len(self.items)}...")
             QApplication.processEvents()
             img = render_item(item, fmt)
-            name = f"PTB_{i+1:03d}{ext}"
+            name = f"PTB_{start + i:03d}{ext}"
             out = os.path.join(folder, name)
             if img is not None and img.save(out, fmt, -1 if fmt == "PNG" else 95):
                 saved += 1

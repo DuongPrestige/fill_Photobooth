@@ -32,7 +32,7 @@ if errorlevel 1 (
 
 echo Khoi dong ung dung...
 echo.
-"%PYTHON%" "%~dp0app.py"
+"%PYTHON%" "%~dp0main.py"
 if errorlevel 1 (
     echo.
     echo [LOI] Ung dung bi loi.

@@ -13,3 +13,6 @@ frames_cache.json
 
 # Local tooling
 .claude/
+
+# Local backup (original monolith is in git history)
+app.py.bak

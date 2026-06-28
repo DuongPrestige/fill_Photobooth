@@ -79,6 +79,15 @@ def detect_windows(path: str) -> list[tuple[int, int, int, int]]:
     return [tuple(w) for w in windows]
 
 
+def forget_cache(path: str):
+    """Drop the cached auto-detection for a frame (e.g. when it is deleted)."""
+    _load_cache()
+    key = os.path.basename(path)
+    if key in _mem_cache:
+        del _mem_cache[key]
+        _save_cache()
+
+
 def _detect_windows_impl(path: str) -> list[list[int]]:
     img = QImage(path)
     if img.isNull():
@@ -202,7 +211,15 @@ def compose_strip(frame_img: QImage,
     for win, slot in zip(windows, slots):
         if not slot or slot.get("image") is None:
             continue
-        x0, y0, x1, y1 = win
+        # `win` is a Shape (has .bounds()/.clip_path()) or a legacy (x0,y0,x1,y1)
+        # tuple. Cover-fit / zoom / pan use the bounding box; the photo is then
+        # clipped to the shape's path so non-rectangular regions mask correctly.
+        if hasattr(win, "bounds"):
+            x0, y0, x1, y1 = win.bounds()
+            clip = win.clip_path()
+        else:
+            x0, y0, x1, y1 = win
+            clip = None
         ww, wh = x1 - x0, y1 - y0
         photo = slot["image"]
         pw, ph = photo.width(), photo.height()
@@ -216,7 +233,10 @@ def compose_strip(frame_img: QImage,
         oy = (wh - sh) / 2.0 + slot.get("dy", 0.0)
 
         painter.save()
-        painter.setClipRect(QRectF(x0, y0, ww, wh))
+        if clip is not None:
+            painter.setClipPath(clip)
+        else:
+            painter.setClipRect(QRectF(x0, y0, ww, wh))
         dest = QRectF(QPointF(x0 + ox, y0 + oy), QSizeF(sw, sh))
         painter.drawImage(dest, photo)
         painter.restore()

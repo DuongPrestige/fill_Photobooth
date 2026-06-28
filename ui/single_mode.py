@@ -1,0 +1,148 @@
+import os
+
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QComboBox, QFileDialog, QMessageBox,
+)
+
+from constants import ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR
+from models import (
+    PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
+)
+from ui.helpers import btn_style
+from ui.frame_gallery import FrameGallery
+from ui.strip_editor import StripEditor
+
+
+class SingleMode(QWidget):
+    """Single-strip mode: pick one frame, load photos, edit, export."""
+
+    def __init__(self):
+        super().__init__()
+        self.item: PtbItem | None = None
+
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+
+        # left: frame gallery
+        left = QWidget()
+        left.setFixedWidth(400)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Chọn khung")
+        title.setStyleSheet("color:#ccc; font-weight:bold;")
+        lv.addWidget(title)
+        self.gallery = FrameGallery(multi=False)
+        self.gallery.selectionChanged.connect(self._on_frame)
+        lv.addWidget(self.gallery)
+        root.addWidget(left)
+
+        # right: editor + toolbar
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(8)
+
+        top = QHBoxLayout()
+        self.btn_load = QPushButton(f"Tải {SLOTS_PER_PTB} ảnh")
+        self.btn_load.setFixedHeight(38)
+        self.btn_load.setEnabled(False)
+        self.btn_load.clicked.connect(self._load_photos)
+        self.btn_load.setStyleSheet(btn_style(ACCENT))
+        top.addWidget(self.btn_load)
+        top.addStretch()
+
+        top.addWidget(QLabel("Định dạng:"))
+        self.fmt = QComboBox()
+        self.fmt.addItems(["PNG", "JPG"])
+        self.fmt.setFixedWidth(80)
+        self.fmt.setStyleSheet(
+            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
+            "padding:4px 8px; border-radius:4px; }"
+            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
+        )
+        top.addWidget(self.fmt)
+        self.btn_export = QPushButton("💾 Xuất ảnh")
+        self.btn_export.setFixedHeight(38)
+        self.btn_export.setEnabled(False)
+        self.btn_export.clicked.connect(self._export)
+        self.btn_export.setStyleSheet(btn_style(GREEN))
+        top.addWidget(self.btn_export)
+        rv.addLayout(top)
+
+        self.editor = StripEditor()
+        rv.addWidget(self.editor, stretch=1)
+        root.addWidget(right, stretch=1)
+
+    def _on_frame(self):
+        if not self.gallery.selected:
+            return
+        path = self.gallery.selected[0]
+        windows = resolve_regions(path)
+        if len(windows) < 2:
+            QMessageBox.warning(
+                self, "Khung không hợp lệ",
+                "Khung này không có đủ ô trong suốt (cần ≥2 ô).\n"
+                "Hãy chọn khung photobooth dạng strip."
+            )
+            return
+        old = self.item
+        self.item = PtbItem(path, windows, len(windows))
+        if old and len(old.slots) == len(self.item.slots):
+            for ns, os_ in zip(self.item.slots, old.slots):
+                ns.path = os_.path
+                ns.zoom, ns.dx, ns.dy = os_.zoom, os_.dx, os_.dy
+        self.editor.load_item(self.item)
+        self.btn_load.setEnabled(True)
+        self._update_export_enabled()
+
+    def _load_photos(self):
+        if self.item is None:
+            return
+        n = len(self.item.slots)
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, f"Chọn ảnh (tối đa {n})",
+            last_photo_dir(),
+            "Ảnh (*.jpg *.jpeg *.png *.bmp *.webp *.tiff)"
+        )
+        if not paths:
+            return
+        remember_photo_dir(paths[0])
+        for i, p in enumerate(paths[:n]):
+            self.item.slots[i].path = p
+            self.item.slots[i].reset_transform()
+        self.editor.load_item(self.item)
+        self._update_export_enabled()
+        if len(paths) > n:
+            QMessageBox.information(
+                self, "Đã chọn nhiều ảnh",
+                f"Bạn chọn {len(paths)} ảnh nhưng khung chỉ có {n} ô.\n"
+                f"Đã dùng {n} ảnh đầu tiên."
+            )
+
+    def _update_export_enabled(self):
+        self.btn_export.setEnabled(self.item is not None and self.item.filled() > 0)
+
+    def _export(self):
+        if self.item is None or self.item.filled() == 0:
+            return
+        fmt = self.fmt.currentText()
+        ext = ".png" if fmt == "PNG" else ".jpg"
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        default = os.path.join(OUTPUT_DIR, "photobooth" + ext)
+        save_path, _ = QFileDialog.getSaveFileName(
+            self, "Lưu ảnh", default,
+            "PNG Image (*.png)" if fmt == "PNG" else "JPEG Image (*.jpg)"
+        )
+        if not save_path:
+            return
+        img = render_item(self.item, fmt)
+        if img is None:
+            QMessageBox.critical(self, "Lỗi", "Không thể tạo ảnh.")
+            return
+        ok = img.save(save_path, fmt, -1 if fmt == "PNG" else 95)
+        if ok:
+            QMessageBox.information(self, "Thành công", f"Đã lưu:\n{save_path}")
+        else:
+            QMessageBox.critical(self, "Lỗi", "Không thể lưu file.")

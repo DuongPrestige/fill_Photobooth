@@ -1,0 +1,513 @@
+import os
+
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
+    QStackedWidget, QListWidget, QListWidgetItem, QProgressDialog,
+    QAbstractItemView, QListView, QStyledItemDelegate, QScrollArea,
+    QGridLayout, QToolButton, QFileDialog, QMessageBox, QApplication,
+)
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QSize, QRect
+from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QPen
+
+from constants import (
+    ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR, BASE,
+    STRIP_ASPECT, OV_COLS, OV_MASTER_W,
+)
+from models import (
+    PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
+)
+from ui.helpers import btn_style, photo_thumb
+from ui.frame_gallery import FrameGallery
+from ui.strip_editor import StripEditor
+
+ORDER_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class PhotoDelegate(QStyledItemDelegate):
+    """Draws selection border + order-number badge on chosen thumbnails."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        order = index.data(ORDER_ROLE)
+        if not order:
+            return
+        r = option.rect
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(ACCENT), 3))
+        painter.drawRoundedRect(QRectF(r.adjusted(3, 3, -3, -3)), 5, 5)
+        d = max(20, min(34, r.width() // 4))
+        bx, by = r.left() + 7, r.top() + 7
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(ACCENT))
+        painter.drawEllipse(bx, by, d, d)
+        f = painter.font()
+        f.setBold(True)
+        f.setPixelSize(int(d * 0.55))
+        painter.setFont(f)
+        painter.setPen(QColor("white"))
+        painter.drawText(QRect(bx, by, d, d), Qt.AlignmentFlag.AlignCenter, str(order))
+        painter.restore()
+
+
+class PhotoGrid(QListWidget):
+    """Thumbnail grid with ordered click-selection. Order drives PTB grouping."""
+    COLS = 8
+    orderChanged = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setMovement(QListView.Movement.Static)
+        self.setUniformItemSizes(True)
+        self.setSpacing(0)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setItemDelegate(PhotoDelegate())
+        self.setStyleSheet(
+            "QListWidget { background:#2a2a2a; border:1px solid #444; border-radius:4px; }"
+            "QListWidget::item { margin:2px; }"
+        )
+        self.order: list[int] = []
+        self.itemClicked.connect(self._on_click)
+
+    def _on_click(self, item):
+        row = self.row(item)
+        if row in self.order:
+            self.order.remove(row)
+        else:
+            self.order.append(row)
+        self._refresh_badges()
+
+    def select_all(self):
+        self.order = list(range(self.count()))
+        self._refresh_badges()
+
+    def clear_order(self):
+        self.order = []
+        self._refresh_badges()
+
+    def _refresh_badges(self):
+        pos = {row: i + 1 for i, row in enumerate(self.order)}
+        for row in range(self.count()):
+            self.item(row).setData(ORDER_ROLE, pos.get(row))
+        self.viewport().update()
+        self.orderChanged.emit()
+
+    def ordered_rows(self) -> list[int]:
+        return list(self.order)
+
+    def relayout(self):
+        vw = self.viewport().width()
+        cell = max(48, vw // self.COLS)
+        self.setGridSize(QSize(cell, cell))
+        self.setIconSize(QSize(cell - 10, cell - 10))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.relayout()
+
+
+class OverviewTile(QToolButton):
+    activated = pyqtSignal(int)
+    PAD = 14
+    TEXT_H = 26
+
+    def __init__(self, index: int):
+        super().__init__()
+        self.index = index
+        self._pm: QPixmap | None = None
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.clicked.connect(lambda: self.activated.emit(self.index))
+
+    def set_content(self, pixmap: QPixmap, label: str, warn: bool):
+        self._pm = pixmap
+        self.setIcon(QIcon(pixmap))
+        self.setText(label)
+        border = "#d48a00" if warn else "#555"
+        self.setStyleSheet(
+            f"QToolButton {{ border:2px solid {border}; background:#3a3a3a;"
+            f"border-radius:6px; color:#ddd; font-size:11px; padding-top:4px; }}"
+            "QToolButton:hover { border-color:#88ccff; }"
+        )
+
+    def apply_width(self, tile_w: int):
+        icon_w = max(60, tile_w - self.PAD)
+        icon_h = int(icon_w * STRIP_ASPECT)
+        self.setIconSize(QSize(icon_w, icon_h))
+        self.setFixedSize(tile_w, icon_h + self.TEXT_H + self.PAD)
+
+
+class OverviewHolder(QWidget):
+    """Container that resizes OV_COLS tiles to fill its width."""
+
+    def __init__(self):
+        super().__init__()
+        self.setStyleSheet("background:#222;")
+        self.grid = QGridLayout(self)
+        self.grid.setSpacing(10)
+        self.grid.setContentsMargins(10, 10, 10, 10)
+        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.tiles: list[OverviewTile] = []
+
+    def resize_tiles(self):
+        if not self.tiles:
+            return
+        m = self.grid.contentsMargins()
+        sp = self.grid.spacing()
+        avail = self.width() - m.left() - m.right() - sp * (OV_COLS - 1)
+        tw = max(120, avail // OV_COLS)
+        for t in self.tiles:
+            t.apply_width(tw)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resize_tiles()
+
+
+class BatchMode(QWidget):
+    """Batch mode: pick frames (cycling) + many photos → auto-create PTBs → export all."""
+
+    def __init__(self):
+        super().__init__()
+        self.photos: list[str] = []
+        self.items: list[PtbItem] = []
+        self._editing_index = -1
+        self._ov_tiles: list[OverviewTile] = []
+
+        self.stack = QStackedWidget()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.stack)
+
+        self.stack.addWidget(self._build_setup())     # 0 — setup
+        self.stack.addWidget(self._build_overview())   # 1 — overview grid
+        self.stack.addWidget(self._build_editor())     # 2 — single PTB editor
+
+    # ── setup page ────────────────────────────────────────────────────────────
+    def _build_setup(self) -> QWidget:
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+
+        left = QWidget()
+        left.setFixedWidth(400)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        t1 = QLabel("1. Chọn khung (xoay vòng)")
+        t1.setStyleSheet("color:#ccc; font-weight:bold;")
+        lv.addWidget(t1)
+        self.frame_gallery = FrameGallery(multi=True)
+        self.frame_gallery.selectionChanged.connect(self._update_setup_state)
+        lv.addWidget(self.frame_gallery)
+        h.addWidget(left)
+
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(8)
+
+        self.lbl_photos_title = QLabel("2. Nhập ảnh (bấm chọn ảnh theo thứ tự ghép)")
+        self.lbl_photos_title.setStyleSheet("color:#ccc; font-weight:bold;")
+        rv.addWidget(self.lbl_photos_title)
+
+        bar = QHBoxLayout()
+        b_add = QPushButton("➕ Thêm ảnh")
+        b_add.clicked.connect(self._add_photos)
+        b_add.setStyleSheet(btn_style(ACCENT))
+        b_all = QPushButton("Chọn tất cả")
+        b_all.clicked.connect(self._select_all_photos)
+        b_all.setStyleSheet(btn_style("#555"))
+        b_none = QPushButton("Bỏ chọn")
+        b_none.clicked.connect(lambda: self.photo_list.clear_order())
+        b_none.setStyleSheet(btn_style("#555"))
+        b_rm = QPushButton("Xoá ảnh đã chọn")
+        b_rm.clicked.connect(self._remove_selected)
+        b_rm.setStyleSheet(btn_style("#555"))
+        b_clear = QPushButton("Xoá hết")
+        b_clear.clicked.connect(self._clear_photos)
+        b_clear.setStyleSheet(btn_style("#555"))
+        for b in (b_add, b_all, b_none):
+            bar.addWidget(b)
+        bar.addStretch()
+        for b in (b_rm, b_clear):
+            bar.addWidget(b)
+        rv.addLayout(bar)
+
+        self.photo_list = PhotoGrid()
+        self.photo_list.orderChanged.connect(self._update_setup_state)
+        rv.addWidget(self.photo_list, stretch=1)
+
+        self.setup_info = QLabel("")
+        self.setup_info.setStyleSheet("color:#aaa;")
+        rv.addWidget(self.setup_info)
+
+        self.btn_generate = QPushButton("Tạo PTB →")
+        self.btn_generate.setFixedHeight(40)
+        self.btn_generate.setEnabled(False)
+        self.btn_generate.clicked.connect(self._generate)
+        self.btn_generate.setStyleSheet(btn_style(GREEN))
+        rv.addWidget(self.btn_generate)
+
+        h.addWidget(right, stretch=1)
+        return w
+
+    def _add_photos(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Chọn ảnh (thứ tự chọn = thứ tự ghép)",
+            last_photo_dir(),
+            "Ảnh (*.jpg *.jpeg *.png *.bmp *.webp *.tiff)"
+        )
+        if not paths:
+            return
+        remember_photo_dir(paths[0])
+        prog = QProgressDialog("Đang nạp ảnh...", "Huỷ", 0, len(paths), self)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        added = 0
+        for i, p in enumerate(paths):
+            if prog.wasCanceled():
+                break
+            prog.setValue(i)
+            prog.setLabelText(f"Đang nạp ảnh {i+1}/{len(paths)}...")
+            QApplication.processEvents()
+            self.photos.append(p)
+            item = QListWidgetItem()
+            item.setToolTip(f"{len(self.photos)}. {os.path.basename(p)}")
+            icon = photo_thumb(p, 150)
+            if icon:
+                item.setIcon(icon)
+            self.photo_list.addItem(item)
+            added += 1
+        prog.setValue(len(paths))
+        self.photo_list.relayout()
+        self._renumber()
+        self._update_setup_state()
+        QMessageBox.information(
+            self, "Đã thêm ảnh",
+            f"Đã thêm {added} ảnh.\nTổng cộng: {len(self.photos)} ảnh."
+        )
+
+    def _clear_photos(self):
+        self.photos.clear()
+        self.photo_list.clear()
+        self.photo_list.order = []
+        self._update_setup_state()
+
+    def _select_all_photos(self):
+        self.photo_list.select_all()
+
+    def _remove_selected(self):
+        rows = sorted(self.photo_list.ordered_rows(), reverse=True)
+        if not rows:
+            QMessageBox.information(self, "Chưa chọn", "Hãy bấm chọn ảnh cần xoá trước.")
+            return
+        for r in rows:
+            del self.photos[r]
+            self.photo_list.takeItem(r)
+        self.photo_list.clear_order()
+        self._renumber()
+        self._update_setup_state()
+
+    def _renumber(self):
+        for i in range(self.photo_list.count()):
+            self.photo_list.item(i).setToolTip(os.path.basename(self.photos[i]))
+
+    def _update_setup_state(self):
+        n = len(self.photos)
+        sel = len(self.photo_list.ordered_rows())
+        f = len(self.frame_gallery.selected)
+        ptbs = (sel + SLOTS_PER_PTB - 1) // SLOTS_PER_PTB
+        rem = sel % SLOTS_PER_PTB
+        self.lbl_photos_title.setText(f"2. Nhập ảnh — 📷 {n} ảnh · ✅ đã chọn {sel}")
+        msg = f"Đã chọn {sel}/{n} ảnh · {f} khung → {ptbs} PTB"
+        if rem:
+            msg += f"  (PTB cuối chỉ có {rem} ảnh)"
+        self.setup_info.setText(msg)
+        self.btn_generate.setEnabled(sel > 0 and f > 0)
+
+    def _generate(self):
+        chosen = [self.photos[r] for r in self.photo_list.ordered_rows()]
+        if not chosen:
+            QMessageBox.warning(self, "Chưa chọn ảnh",
+                                "Hãy bấm chọn ảnh (theo thứ tự) trước khi tạo PTB.\n"
+                                "Hoặc bấm 'Chọn tất cả'.")
+            return
+        frames = list(self.frame_gallery.selected)
+        valid = []
+        prog = QProgressDialog("Phân tích khung...", None, 0, len(frames), self)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        for i, fp in enumerate(frames):
+            prog.setValue(i)
+            QApplication.processEvents()
+            wins = resolve_regions(fp)
+            if len(wins) >= 2:
+                valid.append((fp, wins))
+        prog.setValue(len(frames))
+        if not valid:
+            QMessageBox.warning(self, "Lỗi", "Không có khung hợp lệ (cần ≥2 ô trong suốt).")
+            return
+        self.items = []
+        for gi, start in enumerate(range(0, len(chosen), SLOTS_PER_PTB)):
+            frame_path, wins = valid[gi % len(valid)]
+            item = PtbItem(frame_path, wins, len(wins))
+            for si, ph in enumerate(chosen[start:start + len(wins)]):
+                item.slots[si].path = ph
+            self.items.append(item)
+        self._populate_overview()
+        self.stack.setCurrentIndex(1)
+
+    # ── overview page ─────────────────────────────────────────────────────────
+    def _build_overview(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+
+        bar = QHBoxLayout()
+        back = QPushButton("← Sửa danh sách")
+        back.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        back.setStyleSheet(btn_style("#555"))
+        bar.addWidget(back)
+        self.overview_info = QLabel("")
+        self.overview_info.setStyleSheet("color:#ccc; font-weight:bold;")
+        bar.addWidget(self.overview_info)
+        bar.addStretch()
+        bar.addWidget(QLabel("Định dạng:"))
+        self.batch_fmt = QComboBox()
+        self.batch_fmt.addItems(["PNG", "JPG"])
+        self.batch_fmt.setFixedWidth(80)
+        self.batch_fmt.setStyleSheet(
+            "QComboBox { background:#3a3a3a; color:white; border:1px solid #555;"
+            "padding:4px 8px; border-radius:4px; }"
+            "QComboBox QAbstractItemView { background:#3a3a3a; color:white; }"
+        )
+        bar.addWidget(self.batch_fmt)
+        b_export = QPushButton("💾 Xuất tất cả")
+        b_export.setFixedHeight(38)
+        b_export.clicked.connect(self._export_all)
+        b_export.setStyleSheet(btn_style(GREEN))
+        bar.addWidget(b_export)
+        v.addLayout(bar)
+
+        hint = QLabel("Khung vàng = PTB còn ô trống. Bấm vào một PTB để chỉnh sửa.")
+        hint.setStyleSheet("color:#888; font-size:11px;")
+        v.addWidget(hint)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { border:none; background:#222; }")
+        self.ov_holder = OverviewHolder()
+        scroll.setWidget(self.ov_holder)
+        v.addWidget(scroll, stretch=1)
+        return w
+
+    def _populate_overview(self):
+        for t in self._ov_tiles:
+            t.setParent(None)
+        self._ov_tiles.clear()
+        prog = QProgressDialog("Tạo bản xem trước...", None, 0, len(self.items), self)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        for i, item in enumerate(self.items):
+            prog.setValue(i)
+            QApplication.processEvents()
+            tile = OverviewTile(i)
+            tile.activated.connect(self._edit_item)
+            tile.set_content(self._thumb_for(item), f"PTB {i+1}", item.is_partial())
+            self._ov_tiles.append(tile)
+            self.ov_holder.grid.addWidget(tile, i // OV_COLS, i % OV_COLS)
+        prog.setValue(len(self.items))
+        self.ov_holder.tiles = self._ov_tiles
+        self.ov_holder.resize_tiles()
+        self.overview_info.setText(f"{len(self.items)} PTB")
+
+    def _thumb_for(self, item: PtbItem) -> QPixmap:
+        w, h = OV_MASTER_W, int(OV_MASTER_W * STRIP_ASPECT)
+        img = render_item(item, "PNG")
+        if img is None:
+            pm = QPixmap(w, h)
+            pm.fill(Qt.GlobalColor.darkGray)
+            return pm
+        return QPixmap.fromImage(img).scaled(
+            w, h,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
+    # ── editor page ───────────────────────────────────────────────────────────
+    def _build_editor(self) -> QWidget:
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+        bar = QHBoxLayout()
+        back = QPushButton("← Về tổng quan")
+        back.clicked.connect(self._back_to_overview)
+        back.setStyleSheet(btn_style("#555"))
+        bar.addWidget(back)
+        self.editor_title = QLabel("")
+        self.editor_title.setStyleSheet("color:#ccc; font-weight:bold;")
+        bar.addWidget(self.editor_title)
+        bar.addStretch()
+        v.addLayout(bar)
+        self.b_editor = StripEditor()
+        v.addWidget(self.b_editor, stretch=1)
+        return w
+
+    def _edit_item(self, index: int):
+        self._editing_index = index
+        self.editor_title.setText(f"Đang sửa PTB {index + 1}")
+        self.b_editor.load_item(self.items[index])
+        self.stack.setCurrentIndex(2)
+
+    def _back_to_overview(self):
+        idx = self._editing_index
+        if 0 <= idx < len(self._ov_tiles):
+            item = self.items[idx]
+            self._ov_tiles[idx].set_content(
+                self._thumb_for(item), f"PTB {idx+1}", item.is_partial())
+            self.ov_holder.resize_tiles()
+        self.b_editor.clear()
+        self.stack.setCurrentIndex(1)
+
+    # ── batch export ──────────────────────────────────────────────────────────
+    def _export_all(self):
+        if not self.items:
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, "Chọn thư mục lưu",
+            OUTPUT_DIR if os.path.isdir(OUTPUT_DIR) else BASE
+        )
+        if not folder:
+            return
+        fmt = self.batch_fmt.currentText()
+        ext = ".png" if fmt == "PNG" else ".jpg"
+        prog = QProgressDialog("Đang xuất...", "Huỷ", 0, len(self.items), self)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        saved, failed = 0, []
+        for i, item in enumerate(self.items):
+            if prog.wasCanceled():
+                break
+            prog.setValue(i)
+            prog.setLabelText(f"Đang xuất PTB {i+1}/{len(self.items)}...")
+            QApplication.processEvents()
+            img = render_item(item, fmt)
+            name = f"PTB_{i+1:03d}{ext}"
+            out = os.path.join(folder, name)
+            if img is not None and img.save(out, fmt, -1 if fmt == "PNG" else 95):
+                saved += 1
+            else:
+                failed.append(name)
+        prog.setValue(len(self.items))
+        msg = f"Đã xuất {saved}/{len(self.items)} PTB vào:\n{folder}"
+        if failed:
+            msg += f"\n\nLỗi: {', '.join(failed)}"
+        QMessageBox.information(self, "Hoàn tất", msg)

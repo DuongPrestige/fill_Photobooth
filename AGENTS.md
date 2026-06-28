@@ -1,0 +1,65 @@
+# AGENTS.md
+
+> **Source of truth** cho mọi AI coding agent (Claude Code, Cursor, Copilot, Aider, …)
+> làm việc trong repo này. Các file hướng dẫn khác (vd `CLAUDE.md`) chỉ trỏ về đây.
+> Khi cập nhật hướng dẫn dự án, sửa **file này** + các file `.md` chuyên biệt bên dưới.
+
+## Project Overview
+
+**Fill Photobooth** — ứng dụng desktop PyQt6 ghép ảnh vào khung photobooth strip. Người dùng chọn frame PNG có các ô trong suốt, đưa ảnh vào từng ô, chỉnh zoom/pan, xuất PNG/JPG.
+
+3 chế độ: **Ghép từng PTB** (SingleMode) · **Ghép nhiều PTB** (BatchMode) · **Quản lý khung** (FrameManager).
+
+---
+
+## 📚 Tài liệu (đọc theo nhu cầu)
+
+| File | Nội dung | Khi nào đọc |
+|---|---|---|
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Layer separation, file map, import graph | Hiểu cấu trúc dự án, file nào làm gì |
+| **[SPEC.md](SPEC.md)** | Cách hoạt động chi tiết từng chức năng (data model, zoom, layout, compositing, gallery perf, output…) | Sửa/đào sâu một chức năng cụ thể |
+| **[RULES.md](RULES.md)** | Quy tắc bắt buộc + hướng dẫn mở rộng (thêm mode/shape/layout…) | Trước khi viết code mới |
+| **[CONTEXT.md](CONTEXT.md)** | Context cục bộ các module lõi non-UI (constants/shapes/frame_utils/models) | Khi sửa code ở thư mục gốc |
+| **[ui/CONTEXT.md](ui/CONTEXT.md)** | Context cục bộ tầng GUI (vai trò từng file `ui/`, cạm bẫy) | Khi sửa code trong `ui/` |
+
+> 💡 **CONTEXT.md** đặt ngay trong thư mục để nắm nhanh "file nào làm gì, sửa ở đâu, cạm bẫy gì"
+> mà không cần đọc hết SPEC. Mỗi thư mục code có một CONTEXT.md riêng.
+
+> ⚠️ **Quy tắc quan trọng nhất** ([RULES.md](RULES.md) — "Quy tắc SỐ 1"): trước khi viết code,
+> **kiểm tra code hiện có và tái sử dụng tối đa** (hàm trong `ui/helpers.py`, mixin trong
+> `ui/region_edit.py` + `ui/viewport_zoom.py`, API trong `models.py`/`frame_utils.py`/`shapes.py`).
+> Logic lặp ≥2 nơi PHẢI tách thành hàm/lớp/mixin dùng chung. KHÔNG copy-paste.
+
+---
+
+## Commands
+
+```bash
+# Cài thư viện lần đầu
+pip install -r requirements.txt
+
+# Chạy ứng dụng
+python main.py
+
+# Build thành .exe (cần PyInstaller)
+build.bat
+
+# Tạo 50 frame mẫu để test
+python create_sample_frames.py
+```
+
+Không có test suite hay linter. Mọi thay đổi phải `python main.py` để kiểm tra thủ công.
+
+> Lưu ý môi trường: git repo nằm ở thư mục này (`fill_Photobooth/`). Trên Windows, dùng
+> PowerShell hoặc Git Bash; đường dẫn có dấu cách (vd `1x4 (3).png`) cần đặt trong nháy.
+
+---
+
+## Dependencies
+
+```
+PyQt6 >= 6.4.0    # GUI + image compositing (QImage, QPainter)
+Pillow >= 9.0.0   # Chỉ dùng trong create_sample_frames.py, KHÔNG dùng trong app chính
+```
+
+App chính (`main.py` + `ui/` + `models.py` + `frame_utils.py`) chỉ dùng **PyQt6**.

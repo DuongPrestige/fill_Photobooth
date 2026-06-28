@@ -1,0 +1,67 @@
+# Architecture — Fill Photobooth
+
+> Cấu trúc tầng & ràng buộc import. Tài liệu liên quan:
+> [SPEC.md](SPEC.md) (cách hoạt động chi tiết từng chức năng) ·
+> [RULES.md](RULES.md) (quy tắc bắt buộc + hướng dẫn phát triển) ·
+> [AGENTS.md](AGENTS.md) (tổng quan — source of truth).
+
+## Layer separation (bất biến — không được vi phạm)
+
+```
+frame_utils.py          Pure logic ảnh, KHÔNG import bất kỳ thứ gì từ app
+shapes.py               Pure logic hình vùng fill, KHÔNG import local (chỉ PyQt6 + math)
+constants.py            Hằng số + đường dẫn, không import local nào
+models.py               Data model + cache + meta store — import constants, frame_utils, shapes
+ui/                     Toàn bộ GUI — import models, constants, frame_utils, shapes
+main.py                 Entry point — import constants, ui.main_window
+```
+
+## File map
+
+```
+main.py                 Entry point: tạo QApplication, MainWindow, chạy event loop
+constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, ACCENT, GREEN, ZOOM_*, OV_*
+shapes.py               Shape → _BBoxShape → RectShape/EllipseShape; StarShape; PolygonShape; shape_from_any()
+models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
+                        LAYOUTS, get_layout(), set_layout(), guess_layout()
+frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), forget_cache()
+
+ui/
+  __init__.py
+  helpers.py            btn_style(), line_edit_style(), combo_style(), photo_thumb(),
+                        make_checkerboard(), unique_path(), info_button(), show_shortcuts_dialog()
+  region_edit.py        RegionEditMixin ← state machine sửa vùng dùng chung; _SHAPE_ITEMS, _cls_for
+  viewport_zoom.py      ViewportZoomMixin ← zoom/pan khung nhìn dùng chung (2 canvas)
+  frame_gallery.py      FrameThumb, FrameGallery (reload(), refresh_layout_tags(), chip filter)
+  strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix ViewportZoomMixin + RegionEditMixin
+  strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + nút ℹ phím tắt
+  single_mode.py        SingleMode    ← ghép 1 PTB (+ nút Xóa khung)
+  batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
+  frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung; mix ViewportZoomMixin + RegionEditMixin
+                        Signals: framesChanged, layoutChanged
+  main_window.py        MainWindow    ← switch 3 mode + fan-out reload/refresh gallery
+```
+
+> ⚠️ `app.py.bak` là bản code GỘP cũ (monolith trước khi tách module). KHÔNG sửa,
+> KHÔNG import, KHÔNG chạy file này — chỉ giữ làm backup đối chiếu. Entry point
+> duy nhất là `main.py`. Có thể xóa `app.py.bak` khi không cần nữa.
+
+## Import graph (không được tạo vòng tròn)
+
+```
+constants ──────────────────────────────────────────── (no local imports)
+frame_utils ────────────────────────────────────────── (no local imports)
+shapes ─────────────────────────────────────────────── (no local imports)
+models          ← constants, frame_utils, shapes
+ui/helpers      ← (chỉ PyQt6)
+ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
+ui/viewport_zoom ← (chỉ PyQt6; controller thuần, KHÔNG import models)
+ui/frame_gallery ← constants, models, ui.helpers       ← models (cho layout filter)
+ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit, ui.viewport_zoom
+ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas
+ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
+ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor
+ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit, ui.viewport_zoom
+ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
+main             ← constants, ui.main_window
+```

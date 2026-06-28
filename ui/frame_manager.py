@@ -40,6 +40,8 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setText("Chọn một khung bên trái để chỉnh vùng")
 
+        # preview background: "checker" (transparency grid) or a hex color
+        self._bg = "checker"
         self.frame_path: str | None = None
         self._frame_img: QImage | None = None
         self.shapes: list = []
@@ -93,6 +95,11 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
     @property
     def selected(self) -> int:
         return self._sel
+
+    def set_bg(self, value: str):
+        """Preview background behind the frame: 'checker' or a hex color."""
+        self._bg = value
+        self._render()
 
     # ── region-edit hooks ─────────────────────────────────────────────────────
     def _regions(self):
@@ -154,7 +161,14 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         self._ox = (ww - disp_w) / 2 + self._view_pan_x
         self._oy = (wh - disp_h) / 2 + self._view_pan_y
 
-        strip_pix = make_checkerboard(disp_w, disp_h)
+        # strip background: checkerboard (show transparency) or a solid preview color
+        if self._bg == "checker":
+            strip_pix = make_checkerboard(disp_w, disp_h)
+            margin = "#1a1a1a"
+        else:
+            strip_pix = QPixmap(disp_w, disp_h)
+            strip_pix.fill(QColor(self._bg))
+            margin = self._bg
         p_strip = QPainter(strip_pix)
         p_strip.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         frame_pix = QPixmap.fromImage(self._frame_img).scaled(
@@ -166,7 +180,7 @@ class RegionEditorCanvas(RegionEditMixin, QLabel):
         p_strip.end()
 
         pix = QPixmap(ww, wh)
-        pix.fill(QColor("#1a1a1a"))
+        pix.fill(QColor(margin))
         p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.drawPixmap(int(self._ox), int(self._oy), strip_pix)
@@ -393,6 +407,24 @@ class FrameManager(QWidget):
         self.status = QLabel("")
         self.status.setStyleSheet("color:#aaa; font-size:11px;")
         bottom_row.addWidget(self.status, stretch=1)
+
+        # background preview swatches (checkerboard + solid colors)
+        bg_lbl = QLabel("Nền:")
+        bg_lbl.setStyleSheet("color:#aaa; font-size:11px;")
+        bottom_row.addWidget(bg_lbl)
+        self._bg_swatches = []
+        for value, tip in [("checker", "Ô caro (trong suốt)"), ("#000000", "Đen"),
+                           ("#808080", "Xám"), ("#ffffff", "Trắng")]:
+            b = QToolButton()
+            b.setFixedSize(24, 24)
+            b.setToolTip(f"Nền {tip}")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            if value == "checker":
+                b.setText("▦")
+            b.clicked.connect(lambda _, v=value: self._set_bg(v))
+            self._bg_swatches.append((b, value))
+            bottom_row.addWidget(b)
+
         btn_info = QToolButton()
         btn_info.setText("ℹ")
         btn_info.setFixedSize(26, 26)
@@ -406,6 +438,7 @@ class FrameManager(QWidget):
         btn_info.clicked.connect(self._show_shortcuts)
         bottom_row.addWidget(btn_info)
         rv.addLayout(bottom_row)
+        self._set_bg("checker")
 
         root.addWidget(right, stretch=1)
 
@@ -605,6 +638,25 @@ class FrameManager(QWidget):
         v.addSpacing(8)
         v.addLayout(h_close)
         dlg.exec()
+
+    def _set_bg(self, value: str):
+        self.canvas.set_bg(value)
+        for b, v in self._bg_swatches:
+            active = (v == value)
+            border = "#0078d4" if active else "#555"
+            width = 3 if active else 1
+            if v == "checker":
+                b.setStyleSheet(
+                    f"QToolButton {{ background:#2a2a2a; color:#aaa;"
+                    f"border:{width}px solid {border}; border-radius:4px; font-size:13px; }}"
+                    "QToolButton:hover { border-color:#88ccff; }"
+                )
+            else:
+                b.setStyleSheet(
+                    f"QToolButton {{ background:{v}; border:{width}px solid {border};"
+                    f"border-radius:4px; }}"
+                    "QToolButton:hover { border-color:#88ccff; }"
+                )
 
     # ── region editing ──────────────────────────────────────────────────────────
     def _add_region(self):

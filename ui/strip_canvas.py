@@ -62,6 +62,7 @@ class StripCanvas(RegionEditMixin, QLabel):
     def set_bg(self, color: str):
         self._bg = color
         self._apply_bg()
+        self._render()   # widget-sized pixmap fills with _bg, so re-render to apply
 
     def set_region_mode(self, on: bool):
         """Switch between photo editing (False) and region editing (True)."""

@@ -104,6 +104,7 @@ class SingleMode(QWidget):
                 ns.path = os_.path
                 ns.zoom, ns.dx, ns.dy = os_.zoom, os_.dx, os_.dy
         self.editor.load_item(self.item)
+        self.btn_load.setText(f"Tải {len(windows)} ảnh")
         self.btn_load.setEnabled(True)
         self.btn_delete.setEnabled(True)
         self._update_export_enabled()

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 
 from PyQt6.QtGui import QImage, QPixmap, QIcon
@@ -110,11 +111,29 @@ def resolve_regions(path: str) -> list:
 # ── Frame layout classification ───────────────────────────────────────────────
 LAYOUTS: list[str] = ["1×3", "1×4", "2×2", "2×3"]
 
+# Filenames like "1x4 (3).png" / "2X2_blue.png" carry the layout in their name.
+# Accept ASCII 'x' or '×' as the separator, anywhere in the name, case-insensitive.
+_NAME_LAYOUT_RE = re.compile(r"(\d)\s*[x×]\s*(\d)", re.IGNORECASE)
+
+
+def layout_from_name(path: str) -> str | None:
+    """Infer a layout tag from the filename, e.g. '1x4 (3).png' → '1×4'.
+    Returns a value in LAYOUTS or None."""
+    mobj = _NAME_LAYOUT_RE.search(os.path.basename(path))
+    if not mobj:
+        return None
+    tag = f"{mobj.group(1)}×{mobj.group(2)}"
+    return tag if tag in LAYOUTS else None
+
 
 def get_layout(path: str) -> str | None:
-    """Return the manually assigned layout tag (e.g. '1×4'), or None if unset."""
+    """Layout tag for a frame: explicit manual tag if set, otherwise inferred
+    from the filename (e.g. '1x4 (3).png' → '1×4'). None if neither applies."""
     load_meta()
-    return _meta.get(os.path.basename(path), {}).get("layout")
+    tag = _meta.get(os.path.basename(path), {}).get("layout")
+    if tag:
+        return tag
+    return layout_from_name(path)
 
 
 def guess_layout(regions: list) -> str | None:

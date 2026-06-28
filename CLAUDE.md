@@ -111,6 +111,25 @@ PtbItem:
 > `bounds()`; clip khi compose dùng `clip_path()`. `compose_strip` nhận Shape qua
 > duck-typing (`hasattr(win,"bounds")`) nên vẫn đọc được tuple cũ (legacy cache).
 
+### Số ô mỗi khung là ĐỘNG (3 / 4 / 6 …)
+
+Số ô (`len(windows)`) khác nhau theo loại khung: **1×3 → 3**, **1×4 → 4**, **2×2 → 4**,
+**2×3 → 6**. KHÔNG được hardcode 4.
+
+- `constants.SLOTS_PER_PTB = 4` chỉ là **giá trị mặc định** cho nhãn nút lúc chưa chọn khung.
+  KHÔNG dùng nó để cắt nhóm ảnh hay tạo slot.
+- **SingleMode**: `PtbItem(path, windows, len(windows))`; `_load_photos` lấy `n = len(item.slots)`;
+  nhãn nút "Tải N ảnh" cập nhật động theo `len(windows)` trong `_on_frame`.
+- **BatchMode `_generate`**: tiêu thụ ảnh theo thứ tự, **mỗi PTB lấy đúng số ô của khung đó**
+  (khung xoay vòng). Bước nhảy = `len(own)` của từng khung, KHÔNG phải hằng số — nếu không,
+  khung 6 ô (2×3) sẽ **dùng lại** ảnh và khung 3 ô (1×3) sẽ **bỏ sót** ảnh.
+- **Ước lượng số PTB** (`_update_setup_state`) dùng `_plan_ptbs(n_photos, slot_counts)` mô phỏng
+  đúng việc xoay vòng khung với số ô khác nhau; `_selected_frame_slots()` lấy số ô (≥2) của các
+  khung đã chọn theo đúng thứ tự generation.
+
+⚠ Auto-detect chỉ đúng cho **1 cột dọc** (1×3/1×4). Khung **2×2/2×3 phải sửa vùng tay** trong
+FrameManager rồi Lưu (xem mục Fill region resolution) thì số ô mới đúng 4/6.
+
 ### Zoom ảnh trong ô (Photo zoom)
 
 `slot.zoom` là **multiplier trên cover scale**, không phải absolute scale.
@@ -157,6 +176,22 @@ widget, vẽ strip vào offset `(_ox, _oy)`, rồi translate painter trước kh
 **`_clamp_view_pan`**: khi `disp_w ≤ ww` → force `pan_x = 0`; khi `disp_w > ww` →
 clamp trong `±(disp_w - ww)/2` để strip không cuộn hoàn toàn ra ngoài màn hình.
 
+### Màu nền xem trước (Preview background)
+
+Cả hai canvas đều cho đổi màu nền xem trước qua `set_bg(value)`:
+
+- **`StripCanvas`** (`StripEditor`): swatch "Nền xem trước" Đen/Xám/Trắng → `_bg` là mã hex,
+  dùng ở `pix.fill(QColor(self._bg))` khi render.
+- **`RegionEditorCanvas`** (`FrameManager`): swatch ▦ Ô caro / Đen / Xám / Trắng → `_bg` là
+  `"checker"` (mặc định, hiện lưới trong suốt) **hoặc** mã hex. Khi là màu, vùng trong suốt của
+  khung được preview trên nền màu đó (tô màu *sau* lưng khung thay cho checkerboard).
+
+⚠ **Bất biến quan trọng — `set_bg` BẮT BUỘC gọi `_render()`:** vì `_render()` tạo pixmap
+**cỡ-widget** tô kín bằng `_bg` rồi `setPixmap()`, pixmap này che hết `background:` của stylesheet.
+Đổi `_bg` mà không re-render thì màu nền **không hề thay đổi** (bug cũ: `set_bg` chỉ gọi
+`_apply_bg()` cập nhật stylesheet đã bị che). `_render()` đã guard `item/_frame_img is None`
+nên gọi lúc chưa nạp khung vẫn an toàn.
+
 ### Fill region resolution (QUAN TRỌNG)
 
 Vùng fill của một frame lấy qua **`models.resolve_regions(path) -> list[Shape]`**:
@@ -181,15 +216,25 @@ UI (SingleMode/BatchMode) phải gọi `resolve_regions`, **không** gọi thẳ
 
 Phân loại loại khung để lọc trong gallery.
 
-**Dữ liệu:** Trường `"layout"` trong `frames_meta.json` (optional, cùng entry với `display_name` và `regions`).
+**Nguồn phân loại (thứ tự ưu tiên):**
+1. Tag thủ công trong `frames_meta.json` (trường `"layout"`).
+2. **Suy ra từ TÊN FILE** — fallback tự động: tên chứa `\d[x×]\d` (vd `1x4 (3).png`,
+   `2X2_blue.png`) → tag tương ứng nếu nằm trong `LAYOUTS`. Đây là cách phân loại mặc
+   định khi import hàng loạt frame đã đặt tên sẵn — không cần gán tay từng cái.
 
 **API trong `models.py`:**
 ```python
 LAYOUTS: list[str] = ["1×3", "1×4", "2×2", "2×3"]
-get_layout(path) -> str | None          # đọc tag đang lưu
-set_layout(path, layout: str | None)    # lưu tag (None = xóa tag)
-guess_layout(regions: list) -> str | None  # tự đoán từ vùng đang load
+layout_from_name(path) -> str | None    # suy layout từ tên file ('1x4 (3).png' → '1×4')
+get_layout(path) -> str | None          # tag thủ công, NẾU KHÔNG có thì suy từ tên file
+set_layout(path, layout: str | None)    # lưu tag thủ công (None = xóa tag)
+guess_layout(regions: list) -> str | None  # tự đoán từ HÌNH HỌC vùng đang load
 ```
+
+> `get_layout` chỉ ghi đĩa khi user gán tay (`set_layout`). Phân loại theo tên là
+> suy ra lúc đọc (`frames_meta.json` vẫn rỗng) → đổi tên file là đổi luôn phân loại.
+> Regex dùng `[x×]` (chữ 'x' ASCII hoặc dấu '×'); chỉ nhận giá trị có trong `LAYOUTS`
+> (vd `3x3` → None vì chưa hỗ trợ).
 
 **Logic `guess_layout`:**
 - 3 vùng → `1×3`
@@ -211,7 +256,7 @@ guess_layout(regions: list) -> str | None  # tự đoán từ vùng đang load
   (nhẹ hơn `framesChanged` — không rebuild grid, chỉ re-apply filter).
 
 **Thêm loại mới (ví dụ 3×3):**
-1. Thêm vào `LAYOUTS` trong `models.py`
+1. Thêm vào `LAYOUTS` trong `models.py` (tự động bật cả phân loại theo tên `3x3`)
 2. Cập nhật logic `guess_layout` nếu cần
 
 ### Meta store (`frames_meta.json`)
@@ -372,6 +417,7 @@ GREEN   = "#107c41"   # green — nút export
 | Thêm controls vào editor (slider, button…) | `ui/strip_editor.py` |
 | Thêm tương tác lên canvas (gesture, shortcut…) | `ui/strip_canvas.py` |
 | Viewport zoom / pan canvas | `StripCanvas.reset_view`, `_clamp_view_pan`, `wheelEvent`, `keyPressEvent` |
+| Màu nền xem trước canvas | `set_bg()` (StripCanvas + RegionEditorCanvas) — PHẢI gọi `_render()` |
 | Thêm nút vào toolbar ghép ảnh | `ui/single_mode.py` / `ui/batch_mode.py` |
 | Bộ lọc gallery theo loại khung | `ui/frame_gallery.py` → `_apply_filter`, `_set_layout_filter` |
 | Thêm loại frame vào gallery | `ui/frame_gallery.py` |

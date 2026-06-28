@@ -10,7 +10,7 @@ from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QSize, QRect
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QPen
 
 from constants import (
-    ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR, BASE,
+    ACCENT, GREEN, OUTPUT_DIR, BASE,
     STRIP_ASPECT, OV_COLS, OV_MASTER_W,
 )
 from models import (
@@ -319,16 +319,43 @@ class BatchMode(QWidget):
         for i in range(self.photo_list.count()):
             self.photo_list.item(i).setToolTip(os.path.basename(self.photos[i]))
 
+    def _selected_frame_slots(self) -> list[int]:
+        """Slot counts (≥2) of selected frames, in selection order — the cyclic
+        order batch generation uses. Frames with <2 regions are skipped."""
+        counts = []
+        for fp in self.frame_gallery.selected:
+            c = len(resolve_regions(fp))
+            if c >= 2:
+                counts.append(c)
+        return counts
+
+    @staticmethod
+    def _plan_ptbs(n_photos: int, slot_counts: list[int]):
+        """Simulate cyclic frame assignment.
+        Returns (n_ptbs, photos_in_last_ptb, capacity_of_last_ptb)."""
+        if n_photos <= 0 or not slot_counts:
+            return 0, 0, 0
+        ptbs, used, gi, cap = 0, 0, 0, 0
+        while used < n_photos:
+            cap = slot_counts[gi % len(slot_counts)]
+            ptbs += 1
+            used += cap
+            gi += 1
+        return ptbs, cap - (used - n_photos), cap
+
     def _update_setup_state(self):
         n = len(self.photos)
         sel = len(self.photo_list.ordered_rows())
         f = len(self.frame_gallery.selected)
-        ptbs = (sel + SLOTS_PER_PTB - 1) // SLOTS_PER_PTB
-        rem = sel % SLOTS_PER_PTB
         self.lbl_photos_title.setText(f"2. Nhập ảnh — 📷 {n} ảnh · ✅ đã chọn {sel}")
-        msg = f"Đã chọn {sel}/{n} ảnh · {f} khung → {ptbs} PTB"
-        if rem:
-            msg += f"  (PTB cuối chỉ có {rem} ảnh)"
+        if sel > 0 and f > 0:
+            slots = self._selected_frame_slots()
+            ptbs, last_fill, last_cap = self._plan_ptbs(sel, slots)
+            msg = f"Đã chọn {sel}/{n} ảnh · {f} khung → {ptbs} PTB"
+            if last_cap and last_fill < last_cap:
+                msg += f"  (PTB cuối chỉ có {last_fill}/{last_cap} ảnh)"
+        else:
+            msg = f"Đã chọn {sel}/{n} ảnh · {f} khung"
         self.setup_info.setText(msg)
         self.btn_generate.setEnabled(sel > 0 and f > 0)
 
@@ -354,16 +381,24 @@ class BatchMode(QWidget):
         if not valid:
             QMessageBox.warning(self, "Lỗi", "Không có khung hợp lệ (cần ≥2 ô trong suốt).")
             return
+        # Consume photos in order, each PTB taking exactly its frame's slot count
+        # (frames cycle). Step MUST be the frame's real slot count, not a fixed
+        # constant — otherwise 6-slot (2×3) frames reuse photos and 3-slot (1×3)
+        # frames skip them.
         self.items = []
-        for gi, start in enumerate(range(0, len(chosen), SLOTS_PER_PTB)):
+        start, gi = 0, 0
+        while start < len(chosen):
             frame_path, wins = valid[gi % len(valid)]
             # Each PtbItem owns an independent copy of the shapes, so editing
             # regions on one PTB never bleeds into siblings sharing the frame.
             own = [shape_from_any(s.to_dict()) for s in wins]
-            item = PtbItem(frame_path, own, len(own))
-            for si, ph in enumerate(chosen[start:start + len(own)]):
+            n = len(own)
+            item = PtbItem(frame_path, own, n)
+            for si, ph in enumerate(chosen[start:start + n]):
                 item.slots[si].path = ph
             self.items.append(item)
+            start += n
+            gi += 1
         self._populate_overview()
         self.stack.setCurrentIndex(1)
 

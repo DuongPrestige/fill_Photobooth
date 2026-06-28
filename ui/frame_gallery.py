@@ -52,11 +52,14 @@ class FrameThumb(QToolButton):
         self._apply_style()
 
     def _apply_style(self):
-        border = ACCENT if self._checked_visual else "#444"
+        if self._checked_visual:
+            border_w, border = 4, "#ff1f1f"   # selected: thick red, clearly visible
+        else:
+            border_w, border = 2, "#444"
         self.setStyleSheet(
-            f"QToolButton {{ border:2px solid {border}; background:#000000;"
+            f"QToolButton {{ border:{border_w}px solid {border}; background:#000000;"
             f"border-radius:6px; padding:0px; }}"
-            "QToolButton:hover { border-color:#88ccff; }"
+            "QToolButton:hover { border-color:#ff8080; }"
         )
 
 

@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt
 
 from ui.single_mode import SingleMode
 from ui.batch_mode import BatchMode
+from ui.a4_photo_mode import A4PhotoMode
 from ui.frame_manager import FrameManager
 
 
@@ -27,6 +28,7 @@ class MainWindow(QMainWindow):
             QPushButton("📷  Ghép từng PTB"),
             QPushButton("🗂  Ghép nhiều PTB"),
             QPushButton("🖼  Quản lý khung"),
+            QPushButton("Ghép ảnh bo góc"),
         ]
         for i, b in enumerate(self._mode_btns):
             b.setFixedHeight(40)
@@ -40,10 +42,12 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.single_mode = SingleMode()
         self.batch_mode = BatchMode()
+        self.a4_photo_mode = A4PhotoMode()
         self.frame_manager = FrameManager()
         self.pages.addWidget(self.single_mode)
         self.pages.addWidget(self.batch_mode)
         self.pages.addWidget(self.frame_manager)
+        self.pages.addWidget(self.a4_photo_mode)
         root.addWidget(self.pages, stretch=1)
 
         # any mode that adds/removes frames refreshes every gallery

@@ -2,7 +2,7 @@ import math
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QToolButton, QFileDialog, QComboBox,
+    QSlider, QToolButton, QFileDialog, QComboBox, QDoubleSpinBox,
 )
 from PyQt6.QtCore import Qt
 
@@ -16,8 +16,9 @@ from ui.region_edit import _SHAPE_ITEMS
 class StripEditor(QWidget):
     """Reusable editor: canvas + background picker + per-slot zoom/replace/reset."""
 
-    def __init__(self):
+    def __init__(self, allow_region_edit: bool = True, default_bg: str = "#000000"):
         super().__init__()
+        self.allow_region_edit = allow_region_edit
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(8)
@@ -33,7 +34,8 @@ class StripEditor(QWidget):
         self.btn_mode_photo.clicked.connect(lambda: self._set_mode(False))
         self.btn_mode_region.clicked.connect(lambda: self._set_mode(True))
         mode_row.addWidget(self.btn_mode_photo)
-        mode_row.addWidget(self.btn_mode_region)
+        if self.allow_region_edit:
+            mode_row.addWidget(self.btn_mode_region)
         mode_row.addStretch()
         v.addLayout(mode_row)
 
@@ -58,7 +60,7 @@ class StripEditor(QWidget):
         bg_row.addStretch()
         bg_row.addWidget(info_button(self._show_shortcuts))
         v.addLayout(bg_row)
-        self._set_bg("#000000")
+        self._set_bg(default_bg)
 
         # ── per-slot photo controls (photo mode) ──────────────────────────────
         self.photo_bar = QWidget()
@@ -81,6 +83,34 @@ class StripEditor(QWidget):
             "background:#0078d4; border-radius:7px; }"
         )
         row.addWidget(self.zoom, stretch=1)
+
+        self.btn_rot_left = QPushButton("⟲")
+        self.btn_rot_left.setToolTip("Xoay ảnh trái 90°")
+        self.btn_rot_left.setFixedWidth(34)
+        self.btn_rot_left.setEnabled(False)
+        self.btn_rot_left.clicked.connect(lambda: self._rotate_slot(-90))
+        self.btn_rot_left.setStyleSheet(btn_style("#555"))
+        row.addWidget(self.btn_rot_left)
+
+        self.btn_rot_right = QPushButton("⟳")
+        self.btn_rot_right.setToolTip("Xoay ảnh phải 90°")
+        self.btn_rot_right.setFixedWidth(34)
+        self.btn_rot_right.setEnabled(False)
+        self.btn_rot_right.clicked.connect(lambda: self._rotate_slot(90))
+        self.btn_rot_right.setStyleSheet(btn_style("#555"))
+        row.addWidget(self.btn_rot_right)
+
+        row.addWidget(QLabel("Góc:"))
+        self.rotation = QDoubleSpinBox()
+        self.rotation.setRange(-180.0, 180.0)
+        self.rotation.setDecimals(1)
+        self.rotation.setSingleStep(1.0)
+        self.rotation.setSuffix("°")
+        self.rotation.setFixedWidth(82)
+        self.rotation.setEnabled(False)
+        self.rotation.valueChanged.connect(self._on_rotation)
+        self.rotation.setStyleSheet(combo_style())
+        row.addWidget(self.rotation)
 
         self.btn_replace = QPushButton("Đổi ảnh ô này")
         self.btn_replace.setEnabled(False)
@@ -126,9 +156,11 @@ class StripEditor(QWidget):
         self._set_mode(False)
 
     def _set_mode(self, region: bool):
+        if region and not self.allow_region_edit:
+            region = False
         self.canvas.set_region_mode(region)
         self.photo_bar.setVisible(not region)
-        self.region_bar.setVisible(region)
+        self.region_bar.setVisible(region and self.allow_region_edit)
         on = ("QPushButton { background:#0078d4; color:white; border:none;"
               "border-radius:5px; font-weight:bold; padding:4px 12px; }")
         off = ("QPushButton { background:#3a3a3a; color:#bbb; border:none;"
@@ -192,6 +224,9 @@ class StripEditor(QWidget):
         self.btn_replace.setEnabled(idx >= 0 and item is not None)
         self.btn_reset.setEnabled(has_photo)
         self.zoom.setEnabled(has_photo)
+        self.btn_rot_left.setEnabled(has_photo)
+        self.btn_rot_right.setEnabled(has_photo)
+        self.rotation.setEnabled(has_photo)
         self.btn_del_region.setEnabled(idx >= 0 and item is not None)
         if idx < 0:
             self.lbl_slot.setText("Chưa chọn ô")
@@ -203,6 +238,13 @@ class StripEditor(QWidget):
             v = 200 * math.log2(zoom) / math.log2(ZOOM_MAX)
             self.zoom.setValue(int(max(0, min(200, v))))
             self.zoom.blockSignals(False)
+            self.rotation.blockSignals(True)
+            self.rotation.setValue(item.slots[idx].rotation)
+            self.rotation.blockSignals(False)
+        else:
+            self.rotation.blockSignals(True)
+            self.rotation.setValue(0.0)
+            self.rotation.blockSignals(False)
 
     def _on_zoom(self, v: int):
         idx = self.canvas.selected
@@ -212,6 +254,34 @@ class StripEditor(QWidget):
         item.slots[idx].zoom = 2 ** (v / 200.0 * math.log2(ZOOM_MAX))
         self.canvas.clamp_slot(idx)
         self.canvas._render()
+
+    @staticmethod
+    def _norm_rotation(value: float) -> float:
+        value = (value + 180.0) % 360.0 - 180.0
+        return 180.0 if value == -180.0 else value
+
+    def _set_slot_rotation(self, value: float):
+        idx = self.canvas.selected
+        item = self.canvas.item
+        if idx < 0 or item is None or item.slots[idx].path is None:
+            return
+        s = item.slots[idx]
+        s.rotation = self._norm_rotation(value)
+        self.rotation.blockSignals(True)
+        self.rotation.setValue(s.rotation)
+        self.rotation.blockSignals(False)
+        self.canvas.clamp_slot(idx)
+        self.canvas._render()
+
+    def _rotate_slot(self, delta: float):
+        idx = self.canvas.selected
+        item = self.canvas.item
+        if idx < 0 or item is None or item.slots[idx].path is None:
+            return
+        self._set_slot_rotation(item.slots[idx].rotation + delta)
+
+    def _on_rotation(self, value: float):
+        self._set_slot_rotation(value)
 
     def _reset_slot(self):
         idx = self.canvas.selected

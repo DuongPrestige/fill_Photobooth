@@ -7,10 +7,16 @@ build/
 dist/
 *.spec
 *.exe
+!PhotoboothComposer_v*.exe
 
 # Generated at runtime
 output/
-frames_cache.json
+
+# Frame assets and frame-edit metadata are project data
+!frames/
+!frames/**
+!frames_meta.json
+!frames_cache.json
 
 # Local tooling
 .claude/

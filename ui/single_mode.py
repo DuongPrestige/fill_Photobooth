@@ -100,6 +100,7 @@ class SingleMode(QWidget):
             for ns, os_ in zip(self.item.slots, old.slots):
                 ns.path = os_.path
                 ns.zoom, ns.dx, ns.dy = os_.zoom, os_.dx, os_.dy
+                ns.rotation = os_.rotation
         self.editor.load_item(self.item)
         self.btn_load.setText(f"Tải {len(windows)} ảnh")
         self.btn_load.setEnabled(True)

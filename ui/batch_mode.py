@@ -22,37 +22,12 @@ from ui.helpers import btn_style, photo_thumb, combo_style, unique_path
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
 from ui import pdf_export
-
-ORDER_ROLE = Qt.ItemDataRole.UserRole + 1
-
-
-class PhotoDelegate(QStyledItemDelegate):
-    """Draws selection border + order-number badge on chosen thumbnails."""
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        order = index.data(ORDER_ROLE)
-        if not order:
-            return
-        r = option.rect
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(ACCENT), 3))
-        painter.drawRoundedRect(QRectF(r.adjusted(3, 3, -3, -3)), 5, 5)
-        d = max(20, min(34, r.width() // 4))
-        bx, by = r.left() + 7, r.top() + 7
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(ACCENT))
-        painter.drawEllipse(bx, by, d, d)
-        f = painter.font()
-        f.setBold(True)
-        f.setPixelSize(int(d * 0.55))
-        painter.setFont(f)
-        painter.setPen(QColor("white"))
-        painter.drawText(QRect(bx, by, d, d), Qt.AlignmentFlag.AlignCenter, str(order))
-        painter.restore()
-
+from ui.batch_widgets import (
+    PhotoDelegate, ORDER_ROLE, next_numbered_index,
+    PhotoGrid as SharedPhotoGrid,
+    OverviewTile as SharedOverviewTile,
+    OverviewHolder as SharedOverviewHolder,
+)
 
 class PhotoGrid(QListWidget):
     """Thumbnail grid with ordered click-selection. Order drives PTB grouping."""
@@ -189,7 +164,7 @@ class BatchMode(QWidget):
         self.photos: list[str] = []
         self.items: list[PtbItem] = []
         self._editing_index = -1
-        self._ov_tiles: list[OverviewTile] = []
+        self._ov_tiles: list[SharedOverviewTile] = []
 
         self.stack = QStackedWidget()
         root = QVBoxLayout(self)
@@ -251,7 +226,7 @@ class BatchMode(QWidget):
             bar.addWidget(b)
         rv.addLayout(bar)
 
-        self.photo_list = PhotoGrid()
+        self.photo_list = SharedPhotoGrid()
         self.photo_list.orderChanged.connect(self._update_setup_state)
         rv.addWidget(self.photo_list, stretch=1)
 
@@ -463,7 +438,7 @@ class BatchMode(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea { border:none; background:#222; }")
-        self.ov_holder = OverviewHolder()
+        self.ov_holder = SharedOverviewHolder()
         scroll.setWidget(self.ov_holder)
         v.addWidget(scroll, stretch=1)
         return w
@@ -478,7 +453,7 @@ class BatchMode(QWidget):
         for i, item in enumerate(self.items):
             prog.setValue(i)
             QApplication.processEvents()
-            tile = OverviewTile(i)
+            tile = SharedOverviewTile(i)
             tile.activated.connect(self._edit_item)
             tile.set_content(self._thumb_for(item), f"PTB {i+1}", item.is_partial())
             self._ov_tiles.append(tile)
@@ -561,16 +536,7 @@ class BatchMode(QWidget):
     def _next_ptb_index(folder: str) -> int:
         """1 + highest N among existing 'PTB_<N>.<ext>' files, so a new export
         run continues numbering instead of overwriting a previous run."""
-        pat = re.compile(r"^PTB_(\d+)\.\w+$", re.IGNORECASE)
-        mx = 0
-        try:
-            for f in os.listdir(folder):
-                mobj = pat.match(f)
-                if mobj:
-                    mx = max(mx, int(mobj.group(1)))
-        except OSError:
-            pass
-        return mx + 1
+        return next_numbered_index(folder, "PTB")
 
     def _export_all(self):
         if not self.items:

@@ -1,8 +1,9 @@
 import frame_utils as fu
+import math
 
 from PyQt6.QtWidgets import QLabel, QSizePolicy
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QTransform
+from PyQt6.QtGui import QPixmap, QPainter, QColor, QPen, QTransform, QImage
 
 from constants import ACCENT, ZOOM_MIN, ZOOM_MAX
 from models import PtbItem, Slot, cached_frame, set_manual_regions
@@ -69,9 +70,16 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     # ── load / clear ─────────────────────────────────────────────────────────
     def load_item(self, item: PtbItem):
         self.item = item
-        self._frame_img = cached_frame(item.frame_path)
+        if item.frame_path:
+            self._frame_img = cached_frame(item.frame_path)
+        elif getattr(item, "canvas_size", None):
+            w, h = item.canvas_size
+            self._frame_img = QImage(w, h, QImage.Format.Format_ARGB32)
+            self._frame_img.fill(Qt.GlobalColor.white)
+        else:
+            self._frame_img = None
         self._slot_imgs = [
-            fu.load_image(s.path) if s.path else None
+            fu.load_image_preview(s.path) if s.path else None
             for s in item.slots
         ]
         self._sel = -1
@@ -90,7 +98,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
 
     def reload_slot_image(self, idx: int):
         s = self.item.slots[idx]
-        self._slot_imgs[idx] = fu.load_image(s.path) if s.path else None
+        self._slot_imgs[idx] = fu.load_image_preview(s.path) if s.path else None
         self._render()
 
     @property
@@ -138,7 +146,13 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     # ── rendering ────────────────────────────────────────────────────────────
     def _build_slot_dicts(self):
         return [
-            {"image": img, "zoom": s.zoom, "dx": s.dx, "dy": s.dy}
+            {
+                "image": img,
+                "zoom": s.zoom,
+                "dx": s.dx,
+                "dy": s.dy,
+                "rotation": s.rotation,
+            }
             if img is not None else None
             for s, img in zip(self.item.slots, self._slot_imgs)
         ]
@@ -150,10 +164,6 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         if self.item is None or self._frame_img is None:
             return
         fw, fh = self._frame_img.width(), self._frame_img.height()
-        composed = fu.compose_strip(
-            self._frame_img, self.item.windows, self._build_slot_dicts(), "PNG"
-        )
-
         ww, wh = self.width(), self.height()
         fit_scale = min(ww / fw, wh / fh) * 0.97
         self._scale = fit_scale * self._view_zoom
@@ -163,11 +173,21 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self._ox = (ww - disp_w) / 2 + self._view_pan_x
         self._oy = (wh - disp_h) / 2 + self._view_pan_y
 
-        strip_pix = QPixmap.fromImage(composed).scaled(
-            disp_w, disp_h,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        if self.item.frame_path:
+            composed = fu.compose_strip(
+                self._frame_img, self.item.windows, self._build_slot_dicts(), "PNG"
+            )
+            strip_pix = QPixmap.fromImage(composed).scaled(
+                disp_w, disp_h,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            composed = fu.compose_canvas_scaled(
+                (fw, fh), (disp_w, disp_h),
+                self.item.windows, self._build_slot_dicts(), "PNG"
+            )
+            strip_pix = QPixmap.fromImage(composed)
 
         # render everything into a widget-sized pixmap so overlays draw at the
         # correct position regardless of view pan / zoom
@@ -224,11 +244,25 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         x0, y0, x1, y1 = self.item.windows[idx].bounds()
         ww, wh = x1 - x0, y1 - y0
         pw, ph = img.width(), img.height()
-        base = max(ww / pw, wh / ph)
+        if s.rotation:
+            rad = math.radians(s.rotation)
+            c = abs(math.cos(rad))
+            sn = abs(math.sin(rad))
+            base = max((ww * c + wh * sn) / pw, (ww * sn + wh * c) / ph)
+        else:
+            base = max(ww / pw, wh / ph)
         s.zoom = max(ZOOM_MIN, min(ZOOM_MAX, s.zoom))
         sw, sh = pw * base * s.zoom, ph * base * s.zoom
-        half_x = max(0.0, (sw - ww) / 2.0)
-        half_y = max(0.0, (sh - wh) / 2.0)
+        if s.rotation:
+            rad = math.radians(s.rotation)
+            c = abs(math.cos(rad))
+            sn = abs(math.sin(rad))
+            bw = sw * c + sh * sn
+            bh = sw * sn + sh * c
+        else:
+            bw, bh = sw, sh
+        half_x = max(0.0, (bw - ww) / 2.0)
+        half_y = max(0.0, (bh - wh) / 2.0)
         s.dx = max(-half_x, min(half_x, s.dx))
         s.dy = max(-half_y, min(half_y, s.dy))
 

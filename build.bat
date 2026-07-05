@@ -2,7 +2,7 @@
 chcp 65001 > nul
 setlocal
 echo ============================================
-echo   Build PhotoboothComposer.exe
+echo   Build PhotoboothComposer versioned .exe
 echo ============================================
 
 REM --- Tim Python (py launcher hoac python trong PATH) ---
@@ -33,11 +33,21 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Sao chep .exe ra thu muc goc...
-copy /Y "%~dp0dist\PhotoboothComposer.exe" "%~dp0PhotoboothComposer.exe" > nul
+echo Tim version tiep theo...
+set "NEXT_MINOR=1"
+for /f "delims=" %%F in ('dir /b "%~dp0PhotoboothComposer_v1.*.exe" 2^>nul') do (
+    set "FN=%%~nF"
+    call set "VER=%%FN:PhotoboothComposer_v1.=%%"
+    call set /a N=VER+1
+    call if %%N%% GTR %%NEXT_MINOR%% set "NEXT_MINOR=%%N%%"
+)
+set "OUT_EXE=%~dp0PhotoboothComposer_v1.%NEXT_MINOR%.exe"
+
+echo Sao chep .exe version moi ra thu muc goc...
+copy /Y "%~dp0dist\PhotoboothComposer.exe" "%OUT_EXE%" > nul
 
 echo.
-echo XONG! File: %~dp0PhotoboothComposer.exe
+echo XONG! File: %OUT_EXE%
 echo LUU Y: khi chay, dat file .exe CUNG THU MUC voi 'frames\' (va 'frames_meta.json').
 echo        Thu muc 'output\' se tu tao khi xuat anh.
 pause

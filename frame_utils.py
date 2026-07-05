@@ -9,14 +9,18 @@ Public API:
     detect_windows(path)                       -> list[(x0,y0,x1,y1)]  (top->bottom)
     cover_fit(pw, ph, ww, wh)                  -> (scale, off_x, off_y)
     compose_strip(frame_img, windows, slots, fmt) -> QImage
+    compose_canvas(size, windows, slots, fmt)  -> QImage
+    compose_canvas_scaled(source_size, target_size, windows, slots, fmt) -> QImage
     load_image(path)                           -> QImage (ARGB32) or None
+    load_image_preview(path, max_dim)          -> bounded QImage for UI preview
 """
 import os
 import sys
 import json
+import math
 
 from PyQt6.QtCore import Qt, QRectF, QPointF, QSizeF
-from PyQt6.QtGui import QImage, QPainter
+from PyQt6.QtGui import QImage, QPainter, QImageReader
 
 
 # ──────────────────────────────────────────────
@@ -194,38 +198,31 @@ def cover_fit(pw: int, ph: int, ww: float, wh: float) -> tuple[float, float, flo
 # Compositing
 # ──────────────────────────────────────────────
 def load_image(path: str) -> QImage | None:
-    img = QImage(path)
+    rdr = QImageReader(path)
+    rdr.setAutoTransform(True)
+    img = rdr.read()
+    if img.isNull():
+        img = QImage(path)
     if img.isNull():
         return None
     return img.convertToFormat(QImage.Format.Format_ARGB32)
 
 
-def compose_strip(frame_img: QImage,
-                  windows: list,
-                  slots: list,
-                  fmt: str = "PNG") -> QImage:
-    """
-    Render photos behind the frame, clipped per-window, frame on top.
+def load_image_preview(path: str, max_dim: int = 1800) -> QImage | None:
+    """Load a bounded-size preview image for interactive editing."""
+    rdr = QImageReader(path)
+    rdr.setAutoTransform(True)
+    osz = rdr.size()
+    if osz.isValid() and (osz.width() > max_dim or osz.height() > max_dim):
+        rdr.setScaledSize(osz.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio))
+    img = rdr.read()
+    if img.isNull():
+        return load_image(path)
+    return img.convertToFormat(QImage.Format.Format_ARGB32)
 
-    frame_img : ARGB32 QImage of the frame.
-    windows   : list of (x0,y0,x1,y1) in frame pixel coords.
-    slots     : list parallel to windows; each is either None or a dict:
-                { "image": QImage, "zoom": float, "dx": float, "dy": float }
-                where zoom multiplies the cover scale and (dx,dy) shift the
-                photo in frame pixels.
-    fmt       : "PNG" (transparent bg) or "JPG" (white bg).
-    """
-    out_w, out_h = frame_img.width(), frame_img.height()
-    fmt_flag = QImage.Format.Format_ARGB32 if fmt == "PNG" else QImage.Format.Format_RGB32
-    result = QImage(out_w, out_h, fmt_flag)
-    result.fill(Qt.GlobalColor.transparent if fmt == "PNG" else Qt.GlobalColor.white)
 
-    painter = QPainter(result)
-    painter.setRenderHints(
-        QPainter.RenderHint.Antialiasing |
-        QPainter.RenderHint.SmoothPixmapTransform
-    )
-
+def _draw_slots(painter: QPainter, windows: list, slots: list):
+    """Draw slot images clipped to their windows using cover-fit + zoom + pan."""
     for win, slot in zip(windows, slots):
         if not slot or slot.get("image") is None:
             continue
@@ -242,24 +239,114 @@ def compose_strip(frame_img: QImage,
         photo = slot["image"]
         pw, ph = photo.width(), photo.height()
 
-        base_scale, base_ox, base_oy = cover_fit(pw, ph, ww, wh)
+        rotation = slot.get("rotation", 0.0)
+        if rotation:
+            rad = math.radians(rotation)
+            c = abs(math.cos(rad))
+            s = abs(math.sin(rad))
+            base_scale = max((ww * c + wh * s) / pw, (ww * s + wh * c) / ph)
+        else:
+            base_scale, base_ox, base_oy = cover_fit(pw, ph, ww, wh)
         scale = base_scale * slot.get("zoom", 1.0)
-        # recompute centering offset for the zoomed size, then add user shift
         sw = pw * scale
         sh = ph * scale
-        ox = (ww - sw) / 2.0 + slot.get("dx", 0.0)
-        oy = (wh - sh) / 2.0 + slot.get("dy", 0.0)
 
         painter.save()
         if clip is not None:
             painter.setClipPath(clip)
         else:
             painter.setClipRect(QRectF(x0, y0, ww, wh))
-        dest = QRectF(QPointF(x0 + ox, y0 + oy), QSizeF(sw, sh))
+        cx = x0 + ww / 2.0 + slot.get("dx", 0.0)
+        cy = y0 + wh / 2.0 + slot.get("dy", 0.0)
+        painter.translate(cx, cy)
+        if rotation:
+            painter.rotate(rotation)
+        dest = QRectF(QPointF(-sw / 2.0, -sh / 2.0), QSizeF(sw, sh))
         painter.drawImage(dest, photo)
         painter.restore()
 
+
+def compose_strip(frame_img: QImage,
+                  windows: list,
+                  slots: list,
+                  fmt: str = "PNG") -> QImage:
+    """
+    Render photos behind the frame, clipped per-window, frame on top.
+
+    frame_img : ARGB32 QImage of the frame.
+    windows   : list of (x0,y0,x1,y1) in frame pixel coords.
+    slots     : list parallel to windows; each is either None or a dict:
+                { "image": QImage, "zoom": float, "dx": float, "dy": float,
+                  "rotation": float }
+                where zoom multiplies the cover scale, rotation is degrees,
+                and (dx,dy) shift the photo center in frame pixels.
+    fmt       : "PNG" (transparent bg) or "JPG" (white bg).
+    """
+    out_w, out_h = frame_img.width(), frame_img.height()
+    fmt_flag = QImage.Format.Format_ARGB32 if fmt == "PNG" else QImage.Format.Format_RGB32
+    result = QImage(out_w, out_h, fmt_flag)
+    result.fill(Qt.GlobalColor.transparent if fmt == "PNG" else Qt.GlobalColor.white)
+
+    painter = QPainter(result)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing |
+        QPainter.RenderHint.SmoothPixmapTransform
+    )
+
+    _draw_slots(painter, windows, slots)
+
     # frame on top
     painter.drawImage(QRectF(0, 0, out_w, out_h), frame_img)
+    painter.end()
+    return result
+
+
+def compose_canvas(size: tuple[int, int],
+                   windows: list,
+                   slots: list,
+                   fmt: str = "PNG",
+                   bg=Qt.GlobalColor.white) -> QImage:
+    """Render photos clipped into windows on a plain canvas without a frame overlay."""
+    out_w, out_h = size
+    fmt_flag = QImage.Format.Format_ARGB32 if fmt == "PNG" else QImage.Format.Format_RGB32
+    result = QImage(out_w, out_h, fmt_flag)
+    result.fill(bg)
+
+    painter = QPainter(result)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing |
+        QPainter.RenderHint.SmoothPixmapTransform
+    )
+    _draw_slots(painter, windows, slots)
+    painter.end()
+    return result
+
+
+def compose_canvas_scaled(source_size: tuple[int, int],
+                          target_size: tuple[int, int],
+                          windows: list,
+                          slots: list,
+                          fmt: str = "PNG",
+                          bg=Qt.GlobalColor.white) -> QImage:
+    """Render a plain canvas preview at target size using source-space windows.
+
+    This keeps export quality untouched while avoiding full A4 300-DPI renders
+    for UI previews and thumbnails.
+    """
+    src_w, src_h = source_size
+    out_w, out_h = target_size
+    out_w, out_h = max(1, int(out_w)), max(1, int(out_h))
+    fmt_flag = QImage.Format.Format_ARGB32 if fmt == "PNG" else QImage.Format.Format_RGB32
+    result = QImage(out_w, out_h, fmt_flag)
+    result.fill(bg)
+
+    painter = QPainter(result)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing |
+        QPainter.RenderHint.SmoothPixmapTransform
+    )
+    if src_w > 0 and src_h > 0:
+        painter.scale(out_w / src_w, out_h / src_h)
+        _draw_slots(painter, windows, slots)
     painter.end()
     return result

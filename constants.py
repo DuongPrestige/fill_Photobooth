@@ -29,8 +29,8 @@ A4_W_MM, A4_H_MM = 210.0, 297.0     # khổ A4 dọc
 PDF_PAGE_MARGIN_MM = 6.0            # lề 4 mép (an toàn khi in)
 PDF_GAP_MM = 1.0                    # khoảng cách giữa các strip (sát nhau)
 # Số strip 1×N (cột đơn) mỗi trang A4 dọc — người dùng chọn 5 hoặc 6 khi xuất.
-PDF_1XN_PER_PAGE_DEFAULT = 6
-PDF_1XN_PER_PAGE_CHOICES = (6, 5)
+PDF_1XN_PER_PAGE_DEFAULT = 5
+PDF_1XN_PER_PAGE_CHOICES = (5, 6)
 # Cấu hình theo loại khung:
 #  - mode "stack": strip cột đơn (1×N) XOAY NGANG 90°, xếp chồng sát nhau.
 #      * 6/trang  → auto-fit (co nhỏ) để vừa 6 strip.
@@ -43,3 +43,15 @@ PDF_LAYOUT = {
     "2×2": {"mode": "grid",  "cell_mm": (95.0, 141.0)},   # ~tỷ lệ 1.4825
     "2×3": {"mode": "grid",  "cell_mm": (95.0, 116.0)},   # ~tỷ lệ 1.2214
 }
+
+# ── A4 3x3 photo sheet (Ghép ảnh bo góc; ảnh góc vuông) ────────────────
+A4_PHOTO_DPI = PDF_DPI
+A4_PHOTO_W_MM = 58.6
+A4_PHOTO_H_MM = 88.6
+A4_PHOTO_GAP_X_MM = 4.8
+A4_PHOTO_GAP_Y_MM = 5.3
+A4_PHOTO_MARGIN_X_MM = 12.3
+A4_PHOTO_MARGIN_Y_MM = 10.3
+A4_PHOTO_COLS = 3
+A4_PHOTO_ROWS = 3
+A4_PHOTO_SLOTS = A4_PHOTO_COLS * A4_PHOTO_ROWS

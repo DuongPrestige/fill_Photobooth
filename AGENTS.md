@@ -43,6 +43,7 @@ python main.py
 
 # Build thành .exe (cần PyInstaller)
 build.bat
+# Mỗi lần build tạo file version mới ở thư mục gốc, ví dụ PhotoboothComposer_v1.1.exe, v1.2...
 
 # Tạo 50 frame mẫu để test
 python create_sample_frames.py

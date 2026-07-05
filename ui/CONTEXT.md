@@ -113,3 +113,26 @@ Switch 3 mode (`_mode_btns` + `QStackedWidget`). Fan-out: `framesChanged → _re
 - **Export chống ghi đè** — single `unique_path`, batch `_next_ptb_index`.
 - **Mixin order**: `class C(ViewportZoomMixin, RegionEditMixin, QLabel)`; gọi `_init_viewport()`
   + `_init_region_edit()` trong `__init__`.
+
+## A4 3x3 Photo Sheet Mode
+
+- `batch_widgets.py`: shared ordered thumbnail picker (`PhotoGrid`), overview
+  tile/grid widgets, and `next_numbered_index()` export helper used by batch-like
+  modes.
+- `a4_photo_mode.py`: "Ghép ảnh bo góc" mode. It does not use frame gallery;
+  it creates white A4 sheets with 9 fixed square-corner photo slots and reuses
+  `StripEditor(allow_region_edit=False)` for photo-only crop adjustment.
+- To change the A4 geometry, edit `constants.A4_PHOTO_*` and keep the sum equal
+  to A4 portrait (`210 x 297mm`) unless the print spec intentionally changes.
+
+## Photo Rotation Controls
+
+`StripEditor` exposes rotate-left/right 90-degree buttons and a free-angle
+spinbox in photo mode. Rotation is stored per `Slot` and rendered by the shared
+`frame_utils` slot drawing path, so SingleMode, BatchMode, and A4 mode all export
+the same rotated result shown in preview.
+
+For A4 performance, overview thumbnails use `models.render_item_scaled()` and
+`StripCanvas` composes frame-less A4 previews at the current display size instead
+of full 300-DPI A4. Do not replace these paths with full `render_item()` in UI
+preview code; keep full-res rendering for export only.

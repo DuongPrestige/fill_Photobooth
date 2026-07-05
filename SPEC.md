@@ -322,3 +322,36 @@ thì cm mới chính xác — message sau khi xuất có nhắc.
 
 > Bất biến: tên file PDF qua `unique_path` (chống ghi đè). Hằng số khổ/ lề/ size tách ở
 > `constants.PDF_*` để chỉnh nhanh.
+
+## Ghép ảnh bo góc — A4 3x3 plain sheet
+
+Mode **Ghép ảnh bo góc** creates printable A4 portrait sheets on a plain white
+background. Despite the mode name, photos use square corners.
+
+- Input workflow mirrors BatchMode photo selection: add photos, click thumbnails
+  to define order, select all / clear / remove selected.
+- Generate groups photos by 9 per sheet. The final sheet may be partial and is
+  marked in overview with the same warning style as BatchMode.
+- Each sheet has 9 fixed rectangular slots in a 3x3 grid:
+  `58.6 x 88.6mm` photos, `4.8mm` horizontal gap, `5.3mm` vertical gap,
+  `12.3mm` left/right margins, `10.3mm` top/bottom margins.
+- The editor reuses `StripEditor`/`StripCanvas` in photo-only mode: select slot,
+  pan, zoom, replace photo, reset slot. Region editing is disabled so print
+  geometry cannot drift.
+- Export supports individual PNG/JPG files named `A4_###` and one multi-page
+  A4 PDF. Output uses white background and 300 DPI for 100% / Actual size print.
+
+## Photo Rotation
+
+Every photo slot stores `rotation` in degrees in addition to path, zoom, and
+pan. Rotation applies to the photo inside the slot only; frame geometry and A4
+slot geometry stay fixed. The editor provides 90-degree rotate buttons plus a
+free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
+
+## Preview Performance
+
+Interactive previews are intentionally lower resolution than export output.
+Frame-less A4 sheets render editor previews and overview thumbnails directly at
+display size via `compose_canvas_scaled()`, while PNG/JPG/PDF export still uses
+full A4 300-DPI rendering. The canvas also loads bounded-size preview images for
+editing; export reloads original source images for final quality.

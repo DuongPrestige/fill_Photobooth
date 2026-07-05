@@ -67,3 +67,14 @@ ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.fram
 ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
 main             ← constants, ui.main_window
 ```
+
+## A4 3x3 Photo Sheet Additions
+
+```
+ui/batch_widgets.py    Shared ordered photo grid, overview tiles, numbered export helper
+ui/a4_photo_mode.py    "Ghép ảnh bo góc" mode: plain white A4, 9 fixed photo slots, PNG/JPG/PDF export
+```
+
+The A4 mode reuses `PtbItem`, `Slot`, `render_item`, `StripEditor`, `StripCanvas`,
+`frame_utils.cover_fit`, and shared batch widgets. A4 sheets use `PtbItem.frame_path=None`
++ `canvas_size` instead of a frame PNG, so no frame-gallery or region editing is involved.

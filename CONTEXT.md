@@ -64,3 +64,18 @@ Tạo `QApplication`, `MainWindow`, chạy event loop. Không chứa logic nghi�
 - **`resolve_regions` là cửa ngõ** lấy vùng — UI gọi nó, KHÔNG gọi thẳng `detect_windows`.
 - **`SLOTS_PER_PTB` chỉ là mặc định** — số ô thật = `len(windows)`.
 - **Đổi interface `Shape`** ảnh hưởng compose + canvas + meta → giữ ổn định, thêm chứ đừng phá.
+
+## A4 3x3 Photo Sheet Data
+
+`models.PtbItem` also supports frame-less printable sheets via `frame_path=None`
+and `canvas_size=(w, h)`. `new_a4_photo_item()` builds the fixed 9-slot A4
+layout from `constants.A4_PHOTO_*`; `render_item()` routes those items through
+`frame_utils.compose_canvas()` instead of `compose_strip()`.
+
+`frame_utils.compose_canvas()` shares the same cover-fit / zoom / pan slot
+drawing path as `compose_strip()`, but paints onto a plain background and does
+not draw a frame overlay.
+
+For UI performance, `compose_canvas_scaled()` renders A4 previews/thumbnails at
+display size, and `load_image_preview()` decodes bounded-size images for canvas
+editing. Export still uses `render_item()` + original source images.

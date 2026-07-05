@@ -7,7 +7,11 @@ from PyQt6.QtCore import Qt
 
 import frame_utils as fu
 import shapes as sh
-from constants import BASE
+from constants import (
+    BASE, A4_W_MM, A4_H_MM, A4_PHOTO_DPI, A4_PHOTO_W_MM, A4_PHOTO_H_MM,
+    A4_PHOTO_GAP_X_MM, A4_PHOTO_GAP_Y_MM, A4_PHOTO_MARGIN_X_MM,
+    A4_PHOTO_MARGIN_Y_MM, A4_PHOTO_COLS, A4_PHOTO_ROWS, A4_PHOTO_SLOTS,
+)
 
 # ── Frame image cache (in-memory, keyed by path) ─────────────────────────────
 _frame_cache: dict[str, QImage] = {}
@@ -207,25 +211,53 @@ def cached_frame(path: str) -> QImage | None:
 
 # ── Data model ────────────────────────────────────────────────────────────────
 class Slot:
-    __slots__ = ("path", "zoom", "dx", "dy")
+    __slots__ = ("path", "zoom", "dx", "dy", "rotation")
 
     def __init__(self):
         self.path: str | None = None
         self.zoom: float = 1.0
         self.dx: float = 0.0
         self.dy: float = 0.0
+        self.rotation: float = 0.0
 
     def reset_transform(self):
         self.zoom = 1.0
         self.dx = 0.0
         self.dy = 0.0
+        self.rotation = 0.0
+
+
+def _mm_to_px(v: float, dpi: int = A4_PHOTO_DPI) -> int:
+    return int(round(v / 25.4 * dpi))
+
+
+def a4_photo_canvas_size() -> tuple[int, int]:
+    return _mm_to_px(A4_W_MM), _mm_to_px(A4_H_MM)
+
+
+def a4_photo_windows() -> list:
+    x0 = _mm_to_px(A4_PHOTO_MARGIN_X_MM)
+    y0 = _mm_to_px(A4_PHOTO_MARGIN_Y_MM)
+    w = _mm_to_px(A4_PHOTO_W_MM)
+    h = _mm_to_px(A4_PHOTO_H_MM)
+    gap_x = _mm_to_px(A4_PHOTO_GAP_X_MM)
+    gap_y = _mm_to_px(A4_PHOTO_GAP_Y_MM)
+    wins = []
+    for r in range(A4_PHOTO_ROWS):
+        for c in range(A4_PHOTO_COLS):
+            x = x0 + c * (w + gap_x)
+            y = y0 + r * (h + gap_y)
+            wins.append(sh.RectShape(x, y, x + w, y + h))
+    return wins
 
 
 class PtbItem:
-    def __init__(self, frame_path: str, windows: list, n_slots: int):
+    def __init__(self, frame_path: str | None, windows: list, n_slots: int,
+                 canvas_size: tuple[int, int] | None = None):
         self.frame_path = frame_path
         self.windows = windows
         self.slots = [Slot() for _ in range(n_slots)]
+        self.canvas_size = canvas_size
 
     def filled(self) -> int:
         return sum(1 for s in self.slots if s.path)
@@ -234,18 +266,55 @@ class PtbItem:
         return self.filled() < len(self.slots)
 
 
-def render_item(item: PtbItem, fmt: str = "PNG") -> QImage | None:
-    """Load frame + photos fresh, compose, return full-res QImage."""
-    frame = cached_frame(item.frame_path)
-    if frame is None:
-        return None
+def _slot_dicts(item: PtbItem) -> list:
     slot_dicts = []
     for s in item.slots:
         if s.path:
             img = fu.load_image(s.path)
             slot_dicts.append(
-                {"image": img, "zoom": s.zoom, "dx": s.dx, "dy": s.dy} if img else None
+                {
+                    "image": img,
+                    "zoom": s.zoom,
+                    "dx": s.dx,
+                    "dy": s.dy,
+                    "rotation": s.rotation,
+                } if img else None
             )
         else:
             slot_dicts.append(None)
-    return fu.compose_strip(frame, item.windows, slot_dicts, fmt)
+    return slot_dicts
+
+
+def render_item(item: PtbItem, fmt: str = "PNG") -> QImage | None:
+    """Load frame + photos fresh, compose, return full-res QImage."""
+    slot_dicts = _slot_dicts(item)
+    if item.frame_path:
+        frame = cached_frame(item.frame_path)
+        if frame is None:
+            return None
+        return fu.compose_strip(frame, item.windows, slot_dicts, fmt)
+    if item.canvas_size:
+        return fu.compose_canvas(item.canvas_size, item.windows, slot_dicts, fmt)
+    return None
+
+
+def new_a4_photo_item() -> PtbItem:
+    return PtbItem(None, a4_photo_windows(), A4_PHOTO_SLOTS, a4_photo_canvas_size())
+
+
+def render_item_scaled(item: PtbItem, target_size: tuple[int, int],
+                       fmt: str = "PNG") -> QImage | None:
+    """Render a preview-sized item without creating a full-resolution canvas first."""
+    slot_dicts = _slot_dicts(item)
+    if item.canvas_size and not item.frame_path:
+        return fu.compose_canvas_scaled(
+            item.canvas_size, target_size, item.windows, slot_dicts, fmt
+        )
+    img = render_item(item, fmt)
+    if img is None:
+        return None
+    return img.scaled(
+        target_size[0], target_size[1],
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )

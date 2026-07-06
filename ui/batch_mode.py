@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QListWidget, QListWidgetItem, QProgressDialog,
     QAbstractItemView, QListView, QStyledItemDelegate, QScrollArea,
     QGridLayout, QToolButton, QFileDialog, QMessageBox, QApplication,
+    QDialog, QDialogButtonBox,
 )
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QSize, QRect
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QPen
@@ -183,13 +184,13 @@ class BatchMode(QWidget):
         h.setSpacing(8)
 
         left = QWidget()
-        left.setFixedWidth(400)
+        left.setFixedWidth(820)
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         t1 = QLabel("1. Chọn khung (xoay vòng)")
         t1.setStyleSheet("color:#ccc; font-weight:bold;")
         lv.addWidget(t1)
-        self.frame_gallery = FrameGallery(multi=True)
+        self.frame_gallery = FrameGallery(multi=True, cols=8)
         self.frame_gallery.selectionChanged.connect(self._update_setup_state)
         lv.addWidget(self.frame_gallery)
         h.addWidget(left)
@@ -491,6 +492,10 @@ class BatchMode(QWidget):
         self.editor_title.setStyleSheet("color:#ccc; font-weight:bold;")
         bar.addWidget(self.editor_title)
         bar.addStretch()
+        b_change_frame = QPushButton("Đổi khung")
+        b_change_frame.clicked.connect(self._change_current_frame)
+        b_change_frame.setStyleSheet(btn_style("#555"))
+        bar.addWidget(b_change_frame)
         b_del = QPushButton("🗑 Xóa PTB")
         b_del.clicked.connect(self._delete_current_ptb)
         b_del.setStyleSheet(btn_style("#a33"))
@@ -499,6 +504,88 @@ class BatchMode(QWidget):
         self.b_editor = StripEditor()
         v.addWidget(self.b_editor, stretch=1)
         return w
+
+    def _change_current_frame(self):
+        idx = self._editing_index
+        if not (0 <= idx < len(self.items)):
+            return
+        frame_path = self._pick_replacement_frame()
+        if not frame_path:
+            return
+        self._replace_item_frame(idx, frame_path)
+
+    def _pick_replacement_frame(self) -> str | None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Đổi khung PTB")
+        dlg.resize(900, 620)
+
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(10, 10, 10, 10)
+        v.setSpacing(8)
+
+        hint = QLabel("Chọn khung mới cho PTB đang sửa.")
+        hint.setStyleSheet("color:#ccc;")
+        v.addWidget(hint)
+
+        gallery = FrameGallery(multi=False, cols=8)
+        v.addWidget(gallery, stretch=1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok |
+            QDialogButtonBox.StandardButton.Cancel
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_btn.setText("Đổi khung")
+        ok_btn.setEnabled(False)
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Hủy")
+        gallery.selectionChanged.connect(
+            lambda: ok_btn.setEnabled(bool(gallery.selected))
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        v.addWidget(buttons)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted or not gallery.selected:
+            return None
+        return gallery.selected[0]
+
+    def _replace_item_frame(self, idx: int, frame_path: str):
+        old = self.items[idx]
+        wins = resolve_regions(frame_path)
+        if len(wins) < 2:
+            QMessageBox.warning(
+                self, "Khung không hợp lệ",
+                "Khung mới cần có ít nhất 2 ô trong suốt."
+            )
+            return
+
+        if len(wins) < len(old.slots) and any(s.path for s in old.slots[len(wins):]):
+            if QMessageBox.question(
+                self, "Khung ít ô hơn",
+                "Khung mới có ít ô hơn PTB hiện tại.\n"
+                "Các ảnh ở ô dư sẽ bị bỏ khỏi PTB này. Tiếp tục?"
+            ) != QMessageBox.StandardButton.Yes:
+                return
+
+        new_windows = [shape_from_any(s.to_dict()) for s in wins]
+        new_item = PtbItem(frame_path, new_windows, len(new_windows))
+        for i in range(min(len(old.slots), len(new_item.slots))):
+            old_slot = old.slots[i]
+            new_slot = new_item.slots[i]
+            new_slot.path = old_slot.path
+            new_slot.zoom = old_slot.zoom
+            new_slot.dx = old_slot.dx
+            new_slot.dy = old_slot.dy
+            new_slot.rotation = old_slot.rotation
+
+        self.items[idx] = new_item
+        self.b_editor.load_item(new_item)
+        canvas = self.b_editor.canvas
+        for i, slot in enumerate(new_item.slots):
+            if slot.path:
+                canvas.clamp_slot(i)
+        canvas._render()
+        self.editor_title.setText(f"Đang sửa PTB {idx + 1}")
 
     def _delete_current_ptb(self):
         idx = self._editing_index

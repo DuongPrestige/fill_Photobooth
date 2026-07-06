@@ -92,9 +92,10 @@ class FrameGallery(QWidget):
         "QToolButton:hover { background:#3a3a3a; color:#ddd; }"
     )
 
-    def __init__(self, multi: bool = False):
+    def __init__(self, multi: bool = False, cols: int = 4):
         super().__init__()
         self.multi = multi
+        self._cols = max(1, cols)
         self.selected: list[str] = []
         self._thumbs: dict[str, FrameThumb] = {}
         self._active_layout: str | None = None   # None = show all
@@ -155,12 +156,11 @@ class FrameGallery(QWidget):
             lbl.setStyleSheet("color:#888;")
             self.grid.addWidget(lbl, 0, 0)
             return
-        COLS = 4
         for i, p in enumerate(paths):
             t = FrameThumb(p)
             t.activated.connect(self._on_thumb)
             self._thumbs[p] = t
-            self.grid.addWidget(t, i // COLS, i % COLS)
+            self.grid.addWidget(t, i // self._cols, i % self._cols)
 
     def reload(self):
         """Re-sync the thumbnail grid with disk, REUSING existing thumbnails.
@@ -199,7 +199,6 @@ class FrameGallery(QWidget):
             self.selectionChanged.emit()
             return
 
-        COLS = 4
         for i, p in enumerate(paths):
             t = self._thumbs.get(p)
             if t is None:                      # new frame → decode once
@@ -207,7 +206,7 @@ class FrameGallery(QWidget):
                 t.activated.connect(self._on_thumb)
                 self._thumbs[p] = t
             t.set_selected(p in self.selected)
-            self.grid.addWidget(t, i // COLS, i % COLS)
+            self.grid.addWidget(t, i // self._cols, i % self._cols)
 
         self._apply_filter()
         self.selectionChanged.emit()

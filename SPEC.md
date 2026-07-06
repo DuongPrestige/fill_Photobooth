@@ -250,6 +250,10 @@ Với hàng trăm khung, dựng lại thumbnail là điểm nghẽn chính. Hai 
   Luôn đi qua hook `_on_region_added/_on_region_removed`, KHÔNG sửa list trực tiếp.
 - **SingleMode** có `[🗑 Xóa khung]` → `models.delete_frame` (xóa file PNG) + `framesChanged`.
   **BatchMode** có `[🗑 Xóa PTB]` → bỏ PtbItem khỏi `self.items` (KHÔNG xóa file khung).
+- **BatchMode** có `[Đổi khung]` trong màn sửa từng PTB → chọn một frame khác bằng
+  `FrameGallery(multi=False)`, tạo `PtbItem` mới từ `resolve_regions(frame_path)` và copy ảnh/zoom/pan/xoay
+  theo thứ tự slot. Nếu khung mới ít ô hơn và các ô dư đang có ảnh, phải hỏi xác nhận vì ảnh dư sẽ bị
+  bỏ khỏi PTB hiện tại (không xóa file ảnh gốc).
 - `BatchMode._generate` deep-copy shapes mỗi PtbItem (`shape_from_any(s.to_dict())`) → sửa vùng
   1 PTB không lây sang PTB khác cùng khung.
 - MainWindow `_reload_all_galleries()` nối với `framesChanged` của mọi mode.

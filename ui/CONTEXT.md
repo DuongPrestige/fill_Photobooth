@@ -50,6 +50,7 @@ signal `selectionChanged`. **Hiệu năng (BẮT BUỘC giữ):** `_ICON_CACHE` 
 `reload()` kiểu DIFF (`_drop_thumbs`, KHÔNG clear-all). Chip lọc layout: `_set_layout_filter`,
 `_apply_filter`, `refresh_layout_tags`. Viền chọn đỏ `#ff1f1f` ở `FrameThumb._apply_style`.
 Lý do hiệu năng: [../SPEC.md](../SPEC.md) §"Hiệu năng gallery".
+`cols` cấu hình số thumbnail mỗi dòng; mặc định 4, BatchMode setup dùng 8 để panel chọn khung rộng hơn.
 
 ### `strip_canvas.py` — `StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel)`
 Canvas ghép ảnh. 2 chế độ qua `set_region_mode(bool)`: photo (chọn ô/kéo/zoom ảnh) ↔ region (sửa vùng).
@@ -136,3 +137,11 @@ For A4 performance, overview thumbnails use `models.render_item_scaled()` and
 `StripCanvas` composes frame-less A4 previews at the current display size instead
 of full 300-DPI A4. Do not replace these paths with full `render_item()` in UI
 preview code; keep full-res rendering for export only.
+
+## BatchMode Frame Replacement
+
+Trong editor của "Ghép nhiều PTB", nút "Đổi khung" chỉ thay frame cho PTB
+đang sửa. Luồng này dùng lại `FrameGallery(multi=False, cols=8)`, lấy vùng bằng
+`resolve_regions()`, tạo `PtbItem` mới, rồi copy ảnh/zoom/pan/xoay theo thứ tự
+slot. Nếu khung mới ít ô hơn và các slot dư đang có ảnh, phải hỏi xác nhận;
+ảnh bị rơi chỉ bị bỏ khỏi PTB hiện tại, không xóa file ảnh gốc.

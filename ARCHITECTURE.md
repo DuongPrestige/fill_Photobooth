@@ -24,7 +24,7 @@ constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, ACCENT, GREEN, ZOOM_*, OV_*
 shapes.py               Shape → _BBoxShape → RectShape/EllipseShape; StarShape; PolygonShape; shape_from_any()
 models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
                         LAYOUTS, get_layout(), set_layout(), guess_layout()
-frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), forget_cache()
+frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), load_image_bounded(), forget_cache()
 
 ui/
   __init__.py

@@ -20,10 +20,11 @@ vào đây. Mọi text hiển thị bằng tiếng Việt.
 
 ## Từng file
 
-### `helpers.py` — tiện ích UI thuần (chỉ PyQt6)
+### `helpers.py` — tiện ích UI dùng chung
 `btn_style()`, `line_edit_style()`, `combo_style()` (QSS dùng chung); `info_button(cb)` (nút ℹ tròn);
 `show_shortcuts_dialog(parent, sections)` (popup phím tắt theo dữ liệu); `make_checkerboard()`;
-`photo_thumb()`; `unique_path()` (chống ghi đè khi lưu file).
+`photo_thumb()` (dùng `frame_utils.load_image_bounded()` để thumbnail ảnh lớn không vượt giới hạn Qt);
+`unique_path()` (chống ghi đè khi lưu file).
 → **Luôn dùng lại các hàm này, đừng inline QSS/dialog.**
 
 ### `region_edit.py` — `RegionEditMixin` (controller sửa vùng, KHÔNG import models)
@@ -136,7 +137,10 @@ the same rotated result shown in preview.
 For A4 performance, overview thumbnails use `models.render_item_scaled()` and
 `StripCanvas` composes frame-less A4 previews at the current display size instead
 of full 300-DPI A4. Do not replace these paths with full `render_item()` in UI
-preview code; keep full-res rendering for export only.
+preview code. A4 source photos are decoded with bounded dimensions in
+`models`/`frame_utils` for both preview and export, so very large PNG/JPG files
+do not exceed Qt image allocation limits. `StripCanvas` uses a smaller bounded
+decode for frame-less A4 editor previews to keep interactions responsive.
 
 ## BatchMode Frame Replacement
 

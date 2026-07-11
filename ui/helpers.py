@@ -3,8 +3,10 @@ import os
 from PyQt6.QtWidgets import (
     QToolButton, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton,
 )
-from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon, QImage, QImageReader
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon
+
+import frame_utils as fu
 
 
 def unique_path(path: str) -> str:
@@ -139,12 +141,7 @@ def show_shortcuts_dialog(parent, sections, width: int = 480):
 def photo_thumb(path: str, size: int = 72) -> QIcon | None:
     """Thumbnail QIcon. Giải mã Ở KÍCH THƯỚC THU NHỎ (QImageReader.setScaledSize) nên
     nhanh hơn nhiều với ảnh điện thoại nhiều MP, + tự xoay theo EXIF."""
-    rdr = QImageReader(path)
-    rdr.setAutoTransform(True)          # tôn trọng hướng EXIF (ảnh dọc không bị nằm ngang)
-    osz = rdr.size()
-    if osz.isValid() and (osz.width() > size or osz.height() > size):
-        rdr.setScaledSize(osz.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio))
-    img = rdr.read()
-    if img.isNull():
+    img = fu.load_image_bounded(path, size)
+    if img is None:
         return None
     return QIcon(QPixmap.fromImage(img))

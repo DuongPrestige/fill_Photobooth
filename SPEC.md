@@ -357,5 +357,7 @@ free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
 Interactive previews are intentionally lower resolution than export output.
 Frame-less A4 sheets render editor previews and overview thumbnails directly at
 display size via `compose_canvas_scaled()`, while PNG/JPG/PDF export still uses
-full A4 300-DPI rendering. The canvas also loads bounded-size preview images for
-editing; export reloads original source images for final quality.
+full A4 300-DPI rendering. Source photos for frame-less A4 are decoded with
+bounded dimensions based on the target slot size, so very large PNG/JPG files do
+not exceed Qt allocation limits while still retaining print detail. The canvas
+also loads bounded-size preview images for editing.

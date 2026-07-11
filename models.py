@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import math
 
 from PyQt6.QtGui import QImage, QPixmap, QIcon
 from PyQt6.QtCore import Qt
@@ -188,6 +189,11 @@ def delete_frame(path: str):
 # ── Last photo directory preference ──────────────────────────────────────────
 _last_photo_dir = os.path.expanduser("~")
 
+# A4 slots are about 692x1046 px at 300 DPI. Decoding huge source cards to a
+# bounded size keeps RAM stable while preserving enough detail for print.
+_A4_PHOTO_DECODE_SCALE = 2.0
+_A4_PHOTO_DECODE_MAX_DIM = 3000
+
 
 def last_photo_dir() -> str:
     return _last_photo_dir if os.path.isdir(_last_photo_dir) else os.path.expanduser("~")
@@ -266,11 +272,25 @@ class PtbItem:
         return self.filled() < len(self.slots)
 
 
-def _slot_dicts(item: PtbItem) -> list:
+def _slot_decode_max_dim(item: PtbItem, idx: int, render_scale: float = 1.0) -> int:
+    x0, y0, x1, y1 = item.windows[idx].bounds()
+    slot = item.slots[idx]
+    max_side = max(x1 - x0, y1 - y0) * max(0.01, render_scale)
+    max_side *= max(1.0, slot.zoom) * _A4_PHOTO_DECODE_SCALE
+    return max(256, min(_A4_PHOTO_DECODE_MAX_DIM, int(math.ceil(max_side))))
+
+
+def _slot_dicts(item: PtbItem, bounded: bool = False,
+                render_scale: float = 1.0) -> list:
     slot_dicts = []
-    for s in item.slots:
+    for i, s in enumerate(item.slots):
         if s.path:
-            img = fu.load_image(s.path)
+            if bounded:
+                img = fu.load_image_bounded(
+                    s.path, _slot_decode_max_dim(item, i, render_scale)
+                )
+            else:
+                img = fu.load_image(s.path)
             slot_dicts.append(
                 {
                     "image": img,
@@ -287,13 +307,14 @@ def _slot_dicts(item: PtbItem) -> list:
 
 def render_item(item: PtbItem, fmt: str = "PNG") -> QImage | None:
     """Load frame + photos fresh, compose, return full-res QImage."""
-    slot_dicts = _slot_dicts(item)
     if item.frame_path:
+        slot_dicts = _slot_dicts(item)
         frame = cached_frame(item.frame_path)
         if frame is None:
             return None
         return fu.compose_strip(frame, item.windows, slot_dicts, fmt)
     if item.canvas_size:
+        slot_dicts = _slot_dicts(item, bounded=True)
         return fu.compose_canvas(item.canvas_size, item.windows, slot_dicts, fmt)
     return None
 
@@ -305,8 +326,10 @@ def new_a4_photo_item() -> PtbItem:
 def render_item_scaled(item: PtbItem, target_size: tuple[int, int],
                        fmt: str = "PNG") -> QImage | None:
     """Render a preview-sized item without creating a full-resolution canvas first."""
-    slot_dicts = _slot_dicts(item)
     if item.canvas_size and not item.frame_path:
+        src_w, src_h = item.canvas_size
+        render_scale = min(target_size[0] / src_w, target_size[1] / src_h)
+        slot_dicts = _slot_dicts(item, bounded=True, render_scale=render_scale)
         return fu.compose_canvas_scaled(
             item.canvas_size, target_size, item.windows, slot_dicts, fmt
         )

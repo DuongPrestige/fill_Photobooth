@@ -20,6 +20,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         Region edits auto-save to the frame and keep windows/slots parallel.
     """
     slotSelected = pyqtSignal(int)  # slot index, or -1 when deselected
+    A4_PREVIEW_MAX_DIM = 1200
 
     def __init__(self):
         super().__init__()
@@ -78,8 +79,9 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
             self._frame_img.fill(Qt.GlobalColor.white)
         else:
             self._frame_img = None
+        max_dim = self.A4_PREVIEW_MAX_DIM if getattr(item, "canvas_size", None) else 1800
         self._slot_imgs = [
-            fu.load_image_preview(s.path) if s.path else None
+            fu.load_image_preview(s.path, max_dim) if s.path else None
             for s in item.slots
         ]
         self._sel = -1
@@ -98,7 +100,8 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
 
     def reload_slot_image(self, idx: int):
         s = self.item.slots[idx]
-        self._slot_imgs[idx] = fu.load_image_preview(s.path) if s.path else None
+        max_dim = self.A4_PREVIEW_MAX_DIM if getattr(self.item, "canvas_size", None) else 1800
+        self._slot_imgs[idx] = fu.load_image_preview(s.path, max_dim) if s.path else None
         self._render()
 
     @property

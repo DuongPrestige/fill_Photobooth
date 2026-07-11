@@ -12,14 +12,16 @@ Public API:
     compose_canvas(size, windows, slots, fmt)  -> QImage
     compose_canvas_scaled(source_size, target_size, windows, slots, fmt) -> QImage
     load_image(path)                           -> QImage (ARGB32) or None
+    load_image_bounded(path, max_dim)          -> bounded QImage or None
     load_image_preview(path, max_dim)          -> bounded QImage for UI preview
 """
 import os
 import sys
 import json
 import math
+from collections import OrderedDict
 
-from PyQt6.QtCore import Qt, QRectF, QPointF, QSizeF
+from PyQt6.QtCore import Qt, QRect, QRectF, QPointF, QSizeF
 from PyQt6.QtGui import QImage, QPainter, QImageReader
 
 
@@ -34,6 +36,9 @@ _MIN_BAND_FRAC = 0.03   # ignore bands shorter than 3% of height
 # both sides), clamped to the frame. The frame is painted on top so the extra
 # bleed hides under the border and closes thin transparent seams at the edges.
 _EXPAND_FRAC = 0.05
+_BOUNDED_CACHE_MAX_BYTES = 160 * 1024 * 1024
+_bounded_cache: OrderedDict[tuple[str, float, int], tuple[QImage, int]] = OrderedDict()
+_bounded_cache_bytes = 0
 
 if getattr(sys, "frozen", False):
     _BASE = os.path.dirname(sys.executable)
@@ -197,6 +202,79 @@ def cover_fit(pw: int, ph: int, ww: float, wh: float) -> tuple[float, float, flo
 # ──────────────────────────────────────────────
 # Compositing
 # ──────────────────────────────────────────────
+def trim_transparent_padding(img: QImage,
+                             alpha_threshold: int = _ALPHA_TH) -> QImage:
+    """Crop fully transparent padding around PNG-like images.
+
+    Many printable card PNGs are exported on a large transparent canvas. If that
+    full canvas is cover-fitted into a slot, the visible card appears tiny or
+    far from the target position. Trimming makes fit/crop use the actual content
+    bounds while leaving ordinary JPG/opaque images unchanged.
+    """
+    if img.isNull():
+        return img
+    has_alpha = img.hasAlphaChannel()
+    img = img.convertToFormat(QImage.Format.Format_ARGB32)
+    if not has_alpha:
+        return img
+
+    w, h = img.width(), img.height()
+    left, top, right, bottom = w, h, -1, -1
+    for y in range(h):
+        row_left, row_right = None, None
+        for x in range(w):
+            if img.pixelColor(x, y).alpha() > alpha_threshold:
+                if row_left is None:
+                    row_left = x
+                row_right = x
+        if row_left is not None:
+            left = min(left, row_left)
+            right = max(right, row_right)
+            top = min(top, y)
+            bottom = y
+
+    if right < left or bottom < top:
+        return img
+    if left == 0 and top == 0 and right == w - 1 and bottom == h - 1:
+        return img
+    return img.copy(QRect(left, top, right - left + 1, bottom - top + 1))
+
+
+def _image_bytes(img: QImage) -> int:
+    return img.sizeInBytes() if hasattr(img, "sizeInBytes") else img.bytesPerLine() * img.height()
+
+
+def _bounded_cache_key(path: str, max_dim: int) -> tuple[str, float, int]:
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
+    return os.path.abspath(path), mtime, max_dim
+
+
+def _bounded_cache_get(path: str, max_dim: int) -> QImage | None:
+    key = _bounded_cache_key(path, max_dim)
+    hit = _bounded_cache.get(key)
+    if hit is None:
+        return None
+    _bounded_cache.move_to_end(key)
+    return hit[0]
+
+
+def _bounded_cache_put(path: str, max_dim: int, img: QImage):
+    global _bounded_cache_bytes
+    key = _bounded_cache_key(path, max_dim)
+    if key in _bounded_cache:
+        _, old_size = _bounded_cache.pop(key)
+        _bounded_cache_bytes -= old_size
+    size = _image_bytes(img)
+    _bounded_cache[key] = (img, size)
+    _bounded_cache_bytes += size
+    while _bounded_cache_bytes > _BOUNDED_CACHE_MAX_BYTES and _bounded_cache:
+        _, (_, old_size) = _bounded_cache.popitem(last=False)
+        _bounded_cache_bytes -= old_size
+
+
 def load_image(path: str) -> QImage | None:
     rdr = QImageReader(path)
     rdr.setAutoTransform(True)
@@ -205,20 +283,40 @@ def load_image(path: str) -> QImage | None:
         img = QImage(path)
     if img.isNull():
         return None
-    return img.convertToFormat(QImage.Format.Format_ARGB32)
+    return trim_transparent_padding(img)
+
+
+def load_image_bounded(path: str, max_dim: int) -> QImage | None:
+    """Load an image while decoding it no larger than max_dim on either side."""
+    cached = _bounded_cache_get(path, max_dim)
+    if cached is not None:
+        return cached
+    rdr = QImageReader(path)
+    rdr.setAutoTransform(True)
+    osz = rdr.size()
+    old_limit = QImageReader.allocationLimit()
+    raised_limit = False
+    if max_dim > 0 and osz.isValid() and (osz.width() > max_dim or osz.height() > max_dim):
+        rdr.setScaledSize(osz.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio))
+        original_mb = math.ceil(osz.width() * osz.height() * 4 / 1024 / 1024)
+        if original_mb > old_limit:
+            QImageReader.setAllocationLimit(min(original_mb + 32, 1024))
+            raised_limit = True
+    try:
+        img = rdr.read()
+    finally:
+        if raised_limit:
+            QImageReader.setAllocationLimit(old_limit)
+    if img.isNull():
+        return None
+    img = trim_transparent_padding(img)
+    _bounded_cache_put(path, max_dim, img)
+    return img
 
 
 def load_image_preview(path: str, max_dim: int = 1800) -> QImage | None:
     """Load a bounded-size preview image for interactive editing."""
-    rdr = QImageReader(path)
-    rdr.setAutoTransform(True)
-    osz = rdr.size()
-    if osz.isValid() and (osz.width() > max_dim or osz.height() > max_dim):
-        rdr.setScaledSize(osz.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio))
-    img = rdr.read()
-    if img.isNull():
-        return load_image(path)
-    return img.convertToFormat(QImage.Format.Format_ARGB32)
+    return load_image_bounded(path, max_dim)
 
 
 def _draw_slots(painter: QPainter, windows: list, slots: list):

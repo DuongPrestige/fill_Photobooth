@@ -28,7 +28,7 @@ Interface mọi shape: `bounds()`, `contains()`, `clip_path()`, `to_dict()` + ed
 → Thêm hình mới: subclass (bbox thì kế thừa `_BBoxShape`) + đăng ký `from_dict` + `ui/region_edit._cls_for`.
 
 ### `frame_utils.py` — xử lý ảnh (logic thuần, KHÔNG import local)
-`load_image()`, `detect_windows()` (dò ô trong suốt, cache `frames_cache.json` theo mtime;
+`load_image()`, `load_image_bounded()`, `detect_windows()` (dò ô trong suốt, cache `frames_cache.json` theo mtime;
 `_EXPAND_FRAC=0.05`), `cover_fit()`, `compose_strip(frame, windows, slots, fmt)` (ghép ảnh + clip
 theo `clip_path()` + vẽ frame lên trên), `forget_cache()`. Thuật toán + giới hạn (2×2/2×3 phải sửa
 tay): [SPEC.md](SPEC.md) §"Fill region resolution".
@@ -76,6 +76,9 @@ layout from `constants.A4_PHOTO_*`; `render_item()` routes those items through
 drawing path as `compose_strip()`, but paints onto a plain background and does
 not draw a frame overlay.
 
-For UI performance, `compose_canvas_scaled()` renders A4 previews/thumbnails at
-display size, and `load_image_preview()` decodes bounded-size images for canvas
-editing. Export still uses `render_item()` + original source images.
+For performance and memory safety, A4 rendering decodes source photos with
+`load_image_bounded()` according to the print/preview slot size instead of
+loading oversized source files at full resolution. Bounded decodes are cached
+with a memory budget so repeated previews/edits do not re-decode large files.
+`compose_canvas_scaled()` still renders A4 previews/thumbnails directly at
+display size.

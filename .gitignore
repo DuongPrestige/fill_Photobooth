@@ -15,8 +15,6 @@ output/
 # Frame assets and frame-edit metadata are project data
 !frames/
 !frames/**
-!frames_meta.json
-!frames_cache.json
 
 # Local tooling
 .claude/

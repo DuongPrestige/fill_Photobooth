@@ -570,13 +570,7 @@ class BatchMode(QWidget):
         new_windows = [shape_from_any(s.to_dict()) for s in wins]
         new_item = PtbItem(frame_path, new_windows, len(new_windows))
         for i in range(min(len(old.slots), len(new_item.slots))):
-            old_slot = old.slots[i]
-            new_slot = new_item.slots[i]
-            new_slot.path = old_slot.path
-            new_slot.zoom = old_slot.zoom
-            new_slot.dx = old_slot.dx
-            new_slot.dy = old_slot.dy
-            new_slot.rotation = old_slot.rotation
+            new_item.slots[i].copy_from(old.slots[i])
 
         self.items[idx] = new_item
         self.b_editor.load_item(new_item)

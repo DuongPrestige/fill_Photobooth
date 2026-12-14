@@ -41,7 +41,7 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
 ### Khi sửa `frame_utils.py`
 - Không import gì từ local project (models, constants, ui, shapes)
 - Public API: `detect_windows`, `cover_fit`, `compose_strip`, `load_image`,
-  `load_image_bounded`, `forget_cache`
+  `load_image_bounded`, `forget_cache`, `adjust_photo`
 - Khi đổi logic detect/compose → xóa `frames_cache.json` để force re-detect
   (KHÔNG xóa `frames_meta.json` — đó là sửa tay + layout tag của người dùng)
 - `_EXPAND_FRAC = 0.05` — tăng kích thước vùng auto-detect thêm 5% (2.5% mỗi phía)

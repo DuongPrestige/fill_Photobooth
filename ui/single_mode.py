@@ -98,9 +98,7 @@ class SingleMode(QWidget):
         self.item = PtbItem(path, windows, len(windows))
         if old and len(old.slots) == len(self.item.slots):
             for ns, os_ in zip(self.item.slots, old.slots):
-                ns.path = os_.path
-                ns.zoom, ns.dx, ns.dy = os_.zoom, os_.dx, os_.dy
-                ns.rotation = os_.rotation
+                ns.copy_from(os_)
         self.editor.load_item(self.item)
         self.btn_load.setText(f"Tải {len(windows)} ảnh")
         self.btn_load.setEnabled(True)

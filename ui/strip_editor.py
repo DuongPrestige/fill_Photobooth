@@ -2,9 +2,11 @@ import math
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QSlider, QToolButton, QFileDialog, QComboBox, QDoubleSpinBox,
+    QSlider, QToolButton, QFileDialog, QComboBox, QDoubleSpinBox, QFrame,
+    QSpinBox,
 )
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QShortcut, QKeySequence
 
 from constants import ZOOM_MAX, ACCENT
 from models import PtbItem, last_photo_dir, remember_photo_dir
@@ -13,10 +15,56 @@ from ui.strip_canvas import StripCanvas
 from ui.region_edit import _SHAPE_ITEMS
 
 
+_SLIDER_QSS = (
+    "QSlider::groove:horizontal { height:4px; background:#444; border-radius:2px; }"
+    "QSlider::handle:horizontal { width:14px; height:14px; margin:-5px 0;"
+    "background:#0078d4; border-radius:7px; }"
+)
+
+
+_PANEL_W = 360
+
+# (thuộc tính Slot, nhãn, tooltip) — thêm thanh chỉnh màu mới: thêm 1 dòng ở đây,
+# 1 field trong models.Slot và xử lý trong frame_utils.adjust_photo.
+_ADJUSTMENTS = (
+    ("brightness", "Độ sáng", "Độ sáng ảnh trong ô (-100 tối … +100 sáng)"),
+    ("saturation", "Độ bão hòa", "Độ đậm màu (-100 đen trắng … +100 rực rỡ)"),
+)
+
+
+class _StepSlider(QSlider):
+    """Slider whose mouse wheel moves exactly 1 per notch; double-click resets to 0."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self._wheel_acc = 0
+
+    def wheelEvent(self, ev):
+        self._wheel_acc += ev.angleDelta().y() or ev.angleDelta().x()
+        steps = int(self._wheel_acc / 120)      # 1 nấc = 120 (touchpad cộng dồn)
+        if steps:
+            self._wheel_acc -= steps * 120
+            self.setValue(self.value() + steps)
+        ev.accept()
+
+    def mouseDoubleClickEvent(self, ev):
+        self.setValue(0)
+        ev.accept()
+
+
+def _section(title: str) -> QLabel:
+    lbl = QLabel(title.upper())
+    lbl.setStyleSheet("color:#9a9a9a; font-size:13px; font-weight:bold;"
+                      "border:none; border-top:1px solid #3a3a3a; padding-top:8px; margin-top:4px;"
+                      "background:transparent;")
+    return lbl
+
+
 class StripEditor(QWidget):
     """Reusable editor: canvas + background picker + per-slot zoom/replace/reset."""
 
-    def __init__(self, allow_region_edit: bool = True, default_bg: str = "#000000"):
+    def __init__(self, allow_region_edit: bool = True, default_bg: str = "#000000",
+                 focus_on_click: bool = False):
         super().__init__()
         self.allow_region_edit = allow_region_edit
         v = QVBoxLayout(self)
@@ -39,9 +87,20 @@ class StripEditor(QWidget):
         mode_row.addStretch()
         v.addLayout(mode_row)
 
+        # body: [canvas + nền + thanh vùng] | [bảng công cụ ảnh bên phải]
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        v.addLayout(body, stretch=1)
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        body.addLayout(left, stretch=1)
+        self._left = left
+
         self.canvas = StripCanvas()
         self.canvas.slotSelected.connect(self._on_slot_selected)
-        v.addWidget(self.canvas, stretch=1)
+        self.canvas.focus_on_click = focus_on_click
+        self.canvas.focusChanged.connect(self._on_focus_changed)
+        left.addWidget(self.canvas, stretch=1)
 
         # background color picker row
         bg_row = QHBoxLayout()
@@ -59,71 +118,107 @@ class StripEditor(QWidget):
             bg_row.addWidget(b)
         bg_row.addStretch()
         bg_row.addWidget(info_button(self._show_shortcuts))
-        v.addLayout(bg_row)
+        left.addLayout(bg_row)
         self._set_bg(default_bg)
 
-        # ── per-slot photo controls (photo mode) ──────────────────────────────
-        self.photo_bar = QWidget()
-        row = QHBoxLayout(self.photo_bar)
-        row.setContentsMargins(0, 0, 0, 0)
-        self.lbl_slot = QLabel("Chưa chọn ô")
-        self.lbl_slot.setStyleSheet("color:#ccc; font-weight:bold;")
-        self.lbl_slot.setFixedWidth(110)
-        row.addWidget(self.lbl_slot)
+        # ── per-slot photo controls: thanh bên phải (photo mode) ──────────────
+        self.photo_bar = QFrame()
+        self.photo_bar.setFixedWidth(_PANEL_W)
+        self.photo_bar.setObjectName("photoPanel")
+        self.photo_bar.setStyleSheet(
+            "#photoPanel { background:#262626; border:1px solid #3a3a3a; border-radius:6px; }"
+            "#photoPanel QLabel { color:#ddd; background:transparent; font-size:15px; }"
+            "#photoPanel QPushButton { font-size:15px; min-height:28px; }"
+            "#photoPanel QSpinBox, #photoPanel QDoubleSpinBox { font-size:15px; min-height:26px; }"
+        )
+        pv = QVBoxLayout(self.photo_bar)
+        pv.setContentsMargins(16, 14, 16, 14)
+        pv.setSpacing(10)
+        body.addWidget(self.photo_bar)
 
-        row.addWidget(QLabel("Zoom:"))
+        self.lbl_slot = QLabel("Chưa chọn ô")
+        self.lbl_slot.setStyleSheet("color:#fff; font-weight:bold; font-size:18px;")
+        pv.addWidget(self.lbl_slot)
+        hint = QLabel("Bấm vào một ô trên tờ để chỉnh ảnh trong ô đó."
+                      + (" Chuột phải vào ô để phóng to xem màu." if focus_on_click else ""))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#999; font-size:13px;")
+        pv.addWidget(hint)
+        self.btn_focus = QPushButton("⤢ Xem cả tờ")
+        self.btn_focus.setToolTip("Thoát phóng to, xem lại cả tờ (Esc)")
+        self.btn_focus.setStyleSheet(btn_style("#555"))
+        self.btn_focus.clicked.connect(self._toggle_focus)
+        self.btn_focus.setVisible(False)
+        pv.addWidget(self.btn_focus)
+
+        # Khung hình
+        pv.addWidget(_section("Khung hình"))
+        pv.addWidget(QLabel("Zoom"))
         self.zoom = QSlider(Qt.Orientation.Horizontal)
         self.zoom.setRange(0, 200)
         self.zoom.setValue(100)
         self.zoom.setEnabled(False)
         self.zoom.valueChanged.connect(self._on_zoom)
-        self.zoom.setStyleSheet(
-            "QSlider::groove:horizontal { height:4px; background:#444; border-radius:2px; }"
-            "QSlider::handle:horizontal { width:14px; height:14px; margin:-5px 0;"
-            "background:#0078d4; border-radius:7px; }"
-        )
-        row.addWidget(self.zoom, stretch=1)
+        self.zoom.setStyleSheet(_SLIDER_QSS)
+        pv.addWidget(self.zoom)
 
-        self.btn_rot_left = QPushButton("⟲")
-        self.btn_rot_left.setToolTip("Xoay ảnh trái 90°")
-        self.btn_rot_left.setFixedWidth(34)
-        self.btn_rot_left.setEnabled(False)
+        rot_row = QHBoxLayout()
+        self.btn_rot_left = QPushButton("↺ Trái 90°")
+        self.btn_rot_left.setToolTip("Xoay ảnh trái 90° (phím Q · Shift+Q: 1°)")
         self.btn_rot_left.clicked.connect(lambda: self._rotate_slot(-90))
-        self.btn_rot_left.setStyleSheet(btn_style("#555"))
-        row.addWidget(self.btn_rot_left)
-
-        self.btn_rot_right = QPushButton("⟳")
-        self.btn_rot_right.setToolTip("Xoay ảnh phải 90°")
-        self.btn_rot_right.setFixedWidth(34)
-        self.btn_rot_right.setEnabled(False)
+        self.btn_rot_right = QPushButton("↻ Phải 90°")
+        self.btn_rot_right.setToolTip("Xoay ảnh phải 90° (phím E · Shift+E: 1°)")
         self.btn_rot_right.clicked.connect(lambda: self._rotate_slot(90))
-        self.btn_rot_right.setStyleSheet(btn_style("#555"))
-        row.addWidget(self.btn_rot_right)
+        for btn in (self.btn_rot_left, self.btn_rot_right):
+            btn.setEnabled(False)
+            btn.setStyleSheet(btn_style("#555"))
+            rot_row.addWidget(btn)
+        pv.addLayout(rot_row)
 
-        row.addWidget(QLabel("Góc:"))
+        ang_row = QHBoxLayout()
+        ang_row.addWidget(QLabel("Góc xoay"))
         self.rotation = QDoubleSpinBox()
         self.rotation.setRange(-180.0, 180.0)
         self.rotation.setDecimals(1)
         self.rotation.setSingleStep(1.0)
         self.rotation.setSuffix("°")
-        self.rotation.setFixedWidth(82)
+        self.rotation.setFixedWidth(90)
         self.rotation.setEnabled(False)
         self.rotation.valueChanged.connect(self._on_rotation)
         self.rotation.setStyleSheet(combo_style())
-        row.addWidget(self.rotation)
+        ang_row.addStretch()
+        ang_row.addWidget(self.rotation)
+        pv.addLayout(ang_row)
 
+        # Màu sắc (độ sáng / bão hòa) — mỗi thanh map 1 thuộc tính của Slot
+        pv.addWidget(_section("Màu sắc"))
+        self._adjusters: dict[str, tuple[QSlider, QSpinBox]] = {}
+        for attr, title, tip in _ADJUSTMENTS:
+            pv.addLayout(self._make_adjuster(attr, title, tip))
+
+        self.btn_adjust_all = QPushButton("☀ Áp dụng màu cho cả tờ")
+        self.btn_adjust_all.setToolTip(
+            "Dùng độ sáng + độ bão hòa của ô đang chọn cho TẤT CẢ ảnh trên tờ/strip này")
+        self.btn_adjust_all.setEnabled(False)
+        self.btn_adjust_all.clicked.connect(self._apply_adjust_all)
+        self.btn_adjust_all.setStyleSheet(btn_style(ACCENT))
+        pv.addWidget(self.btn_adjust_all)
+
+        # Ảnh
+        pv.addWidget(_section("Ảnh"))
         self.btn_replace = QPushButton("Đổi ảnh ô này")
         self.btn_replace.setEnabled(False)
         self.btn_replace.clicked.connect(self._replace_slot)
         self.btn_replace.setStyleSheet(btn_style("#555"))
-        row.addWidget(self.btn_replace)
+        pv.addWidget(self.btn_replace)
 
         self.btn_reset = QPushButton("↺ Reset ô")
+        self.btn_reset.setToolTip("Đưa zoom, vị trí, góc xoay, độ sáng, bão hòa của ô về mặc định")
         self.btn_reset.setEnabled(False)
         self.btn_reset.clicked.connect(self._reset_slot)
         self.btn_reset.setStyleSheet(btn_style("#555"))
-        row.addWidget(self.btn_reset)
-        v.addWidget(self.photo_bar)
+        pv.addWidget(self.btn_reset)
+        pv.addStretch()
 
         # ── region controls (region mode) ─────────────────────────────────────
         self.region_bar = QWidget()
@@ -151,9 +246,26 @@ class StripEditor(QWidget):
         rhint.setStyleSheet("color:#777; font-size:11px;")
         rhint.setWordWrap(True)
         rrow.addWidget(rhint, stretch=1)
-        v.addWidget(self.region_bar)
+        left.addWidget(self.region_bar)
+
+        # phím tắt xoay — chỉ hoạt động khi editor này đang hiển thị / có focus
+        for key, delta in (("Q", -90), ("E", 90), ("Shift+Q", -1), ("Shift+E", 1)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(lambda d=delta: self._rotate_shortcut(d))
 
         self._set_mode(False)
+
+    def _rotate_shortcut(self, delta: float):
+        if not self.canvas._region_mode:
+            self._rotate_slot(delta)
+
+    def _toggle_focus(self):
+        self.canvas.set_focus(-1 if self.canvas.focused >= 0 else self.canvas.selected)
+
+    def _on_focus_changed(self, idx: int):
+        self.btn_focus.setVisible(idx >= 0)
+        self.canvas.setFocus()
 
     def _set_mode(self, region: bool):
         if region and not self.allow_region_edit:
@@ -177,6 +289,14 @@ class StripEditor(QWidget):
                 ("Bấm vào ô", "Chọn ô"),
                 ("Kéo chuột trái", "Di chuyển ảnh trong ô"),
                 ("Lăn chuột", "Zoom in / out ảnh trong ô"),
+                ("Q / E", "Xoay ảnh trái / phải 90°"),
+                ("Shift + Q / Shift + E", "Xoay tinh trái / phải 1°"),
+                ("Double-click thanh màu", "Đưa độ sáng / bão hòa về 0"),
+            ]),
+            ("🔍  Phóng to ô (Ghép ảnh bo góc)", [
+                ("Chuột phải vào ô", "Phóng to ô lấp đầy khung nhìn, đúng tỉ lệ in"),
+                ("← / →", "Sang ô trước / sau"),
+                ("Esc / chuột phải / bấm ra ngoài ô", "Xem lại cả tờ"),
             ]),
             ("🔍  Điều hướng khung nhìn", [
                 ("Ctrl + Lăn chuột", "Zoom in / out toàn bộ strip (tâm = con trỏ)"),
@@ -227,6 +347,10 @@ class StripEditor(QWidget):
         self.btn_rot_left.setEnabled(has_photo)
         self.btn_rot_right.setEnabled(has_photo)
         self.rotation.setEnabled(has_photo)
+        for slider, val in self._adjusters.values():
+            slider.setEnabled(has_photo)
+            val.setEnabled(has_photo)
+        self.btn_adjust_all.setEnabled(has_photo)
         self.btn_del_region.setEnabled(idx >= 0 and item is not None)
         if idx < 0:
             self.lbl_slot.setText("Chưa chọn ô")
@@ -241,10 +365,71 @@ class StripEditor(QWidget):
             self.rotation.blockSignals(True)
             self.rotation.setValue(item.slots[idx].rotation)
             self.rotation.blockSignals(False)
+            for attr in self._adjusters:
+                self._show_adjust(attr, getattr(item.slots[idx], attr))
         else:
             self.rotation.blockSignals(True)
             self.rotation.setValue(0.0)
             self.rotation.blockSignals(False)
+            for attr in self._adjusters:
+                self._show_adjust(attr, 0)
+
+    # ── thanh chỉnh màu (độ sáng / bão hòa) ───────────────────────────────────
+    def _make_adjuster(self, attr: str, title: str, tip: str) -> QVBoxLayout:
+        box = QVBoxLayout()
+        box.setSpacing(2)
+        head = QHBoxLayout()
+        head.addWidget(QLabel(title))
+        head.addStretch()
+        val = QSpinBox()
+        val.setRange(-100, 100)
+        val.setFixedWidth(72)
+        val.setEnabled(False)
+        val.setToolTip("Gõ số (-100 … 100) rồi Enter, hoặc lăn chuột để tăng/giảm 1")
+        val.setStyleSheet(combo_style())
+        head.addWidget(val)
+        box.addLayout(head)
+        slider = _StepSlider(Qt.Orientation.Horizontal)
+        slider.setRange(-100, 100)
+        slider.setValue(0)
+        slider.setEnabled(False)
+        slider.setToolTip(tip + " · lăn chuột: ±1 · double-click: về 0")
+        slider.setStyleSheet(_SLIDER_QSS)
+        # slider ↔ ô số đồng bộ 2 chiều; chỉ slider ghi vào Slot
+        slider.valueChanged.connect(val.setValue)
+        val.valueChanged.connect(slider.setValue)
+        slider.valueChanged.connect(lambda v, a=attr: self._on_adjust(a, v))
+        box.addWidget(slider)
+        self._adjusters[attr] = (slider, val)
+        return box
+
+    def _show_adjust(self, attr: str, value: float):
+        slider, val = self._adjusters[attr]
+        v = int(round(value))
+        for w in (slider, val):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+
+    def _on_adjust(self, attr: str, v: int):
+        idx = self.canvas.selected
+        item = self.canvas.item
+        if idx < 0 or item is None or item.slots[idx].path is None:
+            return
+        setattr(item.slots[idx], attr, float(v))
+        self.canvas._render()
+
+    def _apply_adjust_all(self):
+        idx = self.canvas.selected
+        item = self.canvas.item
+        if idx < 0 or item is None or item.slots[idx].path is None:
+            return
+        src = item.slots[idx]
+        for s in item.slots:
+            if s.path:
+                for attr in self._adjusters:
+                    setattr(s, attr, getattr(src, attr))
+        self.canvas._render()
 
     def _on_zoom(self, v: int):
         idx = self.canvas.selected

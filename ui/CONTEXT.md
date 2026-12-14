@@ -134,6 +134,12 @@ spinbox in photo mode. Rotation is stored per `Slot` and rendered by the shared
 `frame_utils` slot drawing path, so SingleMode, BatchMode, and A4 mode all export
 the same rotated result shown in preview.
 
+Các công cụ ảnh nằm ở **thanh bên phải** (`photo_bar`): Khung hình (zoom/xoay/góc),
+Màu sắc (độ sáng, độ bão hòa sinh từ `_ADJUSTMENTS`, nút "☀ Áp dụng màu cho cả tờ"),
+Ảnh (đổi/reset). Xử lý màu nằm ở `frame_utils.adjust_photo` — KHÔNG chỉnh màu ảnh
+trong code UI. Phím tắt xoay Q/E (±90°), Shift+Q/E (±1°). A4 mode bật `focus_on_click`: chuột phải vào ô →
+phóng to riêng ô đó (`StripCanvas.set_focus/_render_focus`), Esc/←/→. Nút xoay dùng ký tự ↺ ↻ (font Windows không có ⟲ ⟳ → hiện thành ":").
+
 For A4 performance, overview thumbnails use `models.render_item_scaled()` and
 `StripCanvas` composes frame-less A4 previews at the current display size instead
 of full 300-DPI A4. Do not replace these paths with full `render_item()` in UI
@@ -146,6 +152,6 @@ decode for frame-less A4 editor previews to keep interactions responsive.
 
 Trong editor của "Ghép nhiều PTB", nút "Đổi khung" chỉ thay frame cho PTB
 đang sửa. Luồng này dùng lại `FrameGallery(multi=False, cols=8)`, lấy vùng bằng
-`resolve_regions()`, tạo `PtbItem` mới, rồi copy ảnh/zoom/pan/xoay theo thứ tự
+`resolve_regions()`, tạo `PtbItem` mới, rồi copy ảnh + mọi chỉnh sửa (`Slot.copy_from`) theo thứ tự
 slot. Nếu khung mới ít ô hơn và các slot dư đang có ảnh, phải hỏi xác nhận;
 ảnh bị rơi chỉ bị bỏ khỏi PTB hiện tại, không xóa file ảnh gốc.

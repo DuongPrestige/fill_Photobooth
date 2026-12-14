@@ -217,7 +217,8 @@ def cached_frame(path: str) -> QImage | None:
 
 # ── Data model ────────────────────────────────────────────────────────────────
 class Slot:
-    __slots__ = ("path", "zoom", "dx", "dy", "rotation")
+    __slots__ = ("path", "zoom", "dx", "dy", "rotation", "brightness",
+                 "saturation")
 
     def __init__(self):
         self.path: str | None = None
@@ -225,12 +226,38 @@ class Slot:
         self.dx: float = 0.0
         self.dy: float = 0.0
         self.rotation: float = 0.0
+        self.brightness: float = 0.0   # -100..100, 0 = giữ nguyên
+        self.saturation: float = 0.0   # -100 (đen trắng)..100, 0 = giữ nguyên
 
     def reset_transform(self):
         self.zoom = 1.0
         self.dx = 0.0
         self.dy = 0.0
         self.rotation = 0.0
+        self.brightness = 0.0
+        self.saturation = 0.0
+
+    def copy_from(self, other: "Slot"):
+        """Copy photo + all adjustments from another slot (dùng khi đổi khung)."""
+        self.path = other.path
+        self.zoom, self.dx, self.dy = other.zoom, other.dx, other.dy
+        self.rotation = other.rotation
+        self.brightness = other.brightness
+        self.saturation = other.saturation
+
+    def render_dict(self, image: QImage | None) -> dict | None:
+        """Slot dict consumed by frame_utils compose_* (None when no image)."""
+        if image is None:
+            return None
+        return {
+            "image": image,
+            "zoom": self.zoom,
+            "dx": self.dx,
+            "dy": self.dy,
+            "rotation": self.rotation,
+            "brightness": self.brightness,
+            "saturation": self.saturation,
+        }
 
 
 def _mm_to_px(v: float, dpi: int = A4_PHOTO_DPI) -> int:
@@ -291,15 +318,7 @@ def _slot_dicts(item: PtbItem, bounded: bool = False,
                 )
             else:
                 img = fu.load_image(s.path)
-            slot_dicts.append(
-                {
-                    "image": img,
-                    "zoom": s.zoom,
-                    "dx": s.dx,
-                    "dy": s.dy,
-                    "rotation": s.rotation,
-                } if img else None
-            )
+            slot_dicts.append(s.render_dict(img))
         else:
             slot_dicts.append(None)
     return slot_dicts

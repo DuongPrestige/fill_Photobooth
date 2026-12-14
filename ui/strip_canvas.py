@@ -20,7 +20,10 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         Region edits auto-save to the frame and keep windows/slots parallel.
     """
     slotSelected = pyqtSignal(int)  # slot index, or -1 when deselected
+    focusChanged = pyqtSignal(int)  # slot đang phóng to, hoặc -1
     A4_PREVIEW_MAX_DIM = 1200
+    FOCUS_PREVIEW_MAX_DIM = 2600    # ảnh nét hơn khi phóng to 1 ô
+    FOCUS_MARGIN = 0.92
 
     def __init__(self):
         super().__init__()
@@ -39,6 +42,11 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self._slot_imgs: list = []
         self._sel = -1
         self._region_mode = False
+
+        # phóng to 1 ô (focus): bấm vào ô → ô đó lấp đầy khung nhìn, đúng tỉ lệ
+        self.focus_on_click = False
+        self._focus = -1
+        self._focus_img = None
 
         # display-to-frame coordinate mapping
         self._scale = 1.0
@@ -63,6 +71,8 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     def set_region_mode(self, on: bool):
         """Switch between photo editing (False) and region editing (True)."""
         self._region_mode = on
+        if on:
+            self._drop_focus()
         self._reset_interaction()
         if on:
             self.setFocus()       # so polygon keyboard editing works
@@ -85,6 +95,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
             for s in item.slots
         ]
         self._sel = -1
+        self._drop_focus()
         self._reset_interaction()
         self.setText("")
         self._render()
@@ -94,6 +105,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self._frame_img = None
         self._slot_imgs = []
         self._sel = -1
+        self._drop_focus()
         self._reset_interaction()
         self.setText("Chọn khung để bắt đầu")
         self.setPixmap(QPixmap())
@@ -102,6 +114,8 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         s = self.item.slots[idx]
         max_dim = self.A4_PREVIEW_MAX_DIM if getattr(self.item, "canvas_size", None) else 1800
         self._slot_imgs[idx] = fu.load_image_preview(s.path, max_dim) if s.path else None
+        if idx == self._focus:
+            self._load_focus_img()
         self._render()
 
     @property
@@ -112,6 +126,49 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self._sel = idx
         self._render()
         self.slotSelected.emit(idx)
+
+    # ── phóng to 1 ô ────────────────────────────────────────────────────────
+    @property
+    def focused(self) -> int:
+        return self._focus
+
+    def _load_focus_img(self):
+        s = self.item.slots[self._focus] if self._focus >= 0 else None
+        self._focus_img = (fu.load_image_preview(s.path, self.FOCUS_PREVIEW_MAX_DIM)
+                           if s is not None and s.path else None)
+
+    def _drop_focus(self):
+        """Bỏ phóng to không vẽ lại (load/clear/sửa vùng) nhưng vẫn báo cho editor."""
+        was = self._focus
+        self._focus = -1
+        self._focus_img = None
+        if was >= 0:
+            self.focusChanged.emit(-1)
+
+    def set_focus(self, idx: int):
+        """Phóng to ô idx lấp đầy khung nhìn (-1 = xem cả tờ)."""
+        if self.item is None or not (-1 <= idx < len(self.item.slots)):
+            return
+        self._focus = idx
+        self._load_focus_img()
+        if idx >= 0 and idx != self._sel:
+            self._sel = idx
+            self.slotSelected.emit(idx)
+        self._drag = None
+        self._render()
+        self.focusChanged.emit(idx)
+
+    def step_focus(self, delta: int):
+        """Chuyển sang ô trước/sau (bỏ qua ô trống) khi đang phóng to."""
+        if self.item is None or self._focus < 0:
+            return
+        n = len(self.item.slots)
+        i = self._focus
+        for _ in range(n):
+            i = (i + delta) % n
+            if self.item.slots[i].path:
+                self.set_focus(i)
+                return
 
     # ── region-edit hooks (regions == item.windows, parallel to slots) ─────────
     def _regions(self):
@@ -148,23 +205,16 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
 
     # ── rendering ────────────────────────────────────────────────────────────
     def _build_slot_dicts(self):
-        return [
-            {
-                "image": img,
-                "zoom": s.zoom,
-                "dx": s.dx,
-                "dy": s.dy,
-                "rotation": s.rotation,
-            }
-            if img is not None else None
-            for s, img in zip(self.item.slots, self._slot_imgs)
-        ]
+        return [s.render_dict(img) for s, img in zip(self.item.slots, self._slot_imgs)]
 
     # viewport zoom/pan (reset_view, _clamp_view_pan, _widget_to_frame) comes
     # from ViewportZoomMixin
 
     def _render(self):
         if self.item is None or self._frame_img is None:
+            return
+        if self._focus >= 0 and not self._region_mode:
+            self._render_focus()
             return
         fw, fh = self._frame_img.width(), self._frame_img.height()
         ww, wh = self.width(), self.height()
@@ -208,6 +258,45 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         p.restore()
         p.end()
 
+        self.setPixmap(pix)
+
+    def _render_focus(self):
+        """Vẽ riêng ô đang phóng to, lấp đầy widget, đúng tỉ lệ ô in."""
+        idx = self._focus
+        win = self.item.windows[idx]
+        x0, y0, x1, y1 = win.bounds()
+        sw, sh = max(1.0, x1 - x0), max(1.0, y1 - y0)
+        ww, wh = self.width(), self.height()
+        self._scale = min(ww / sw, wh / sh) * self.FOCUS_MARGIN
+        self._ox = (ww - sw * self._scale) / 2 - x0 * self._scale
+        self._oy = (wh - sh * self._scale) / 2 - y0 * self._scale
+
+        pix = QPixmap(ww, wh)
+        pix.fill(QColor(self._bg))
+        p = QPainter(pix)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing
+                         | QPainter.RenderHint.SmoothPixmapTransform)
+        p.translate(self._ox, self._oy)
+        p.scale(self._scale, self._scale)
+        p.save()
+        p.setClipPath(win.clip_path())
+        p.fillRect(QRectF(x0, y0, sw, sh), QColor("white"))
+        p.restore()
+        img = self._focus_img or self._slot_imgs[idx]
+        fu.draw_slots(p, [win], [self.item.slots[idx].render_dict(img)])
+        if self.item.frame_path:          # khung PNG phủ lên phần ô
+            p.save()
+            p.setClipRect(QRectF(x0, y0, sw, sh))
+            p.drawImage(0, 0, self._frame_img)
+            p.restore()
+        p.resetTransform()
+        p.setPen(QPen(QColor(ACCENT), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(QTransform(self._scale, 0, 0, self._scale, self._ox, self._oy)
+                   .map(win.clip_path()))
+        p.setPen(QColor(220, 220, 220))
+        p.drawText(12, 22, f"Ô {idx + 1} — Esc / chuột phải / bấm ra ngoài: xem cả tờ · ← →: ô trước/sau")
+        p.end()
         self.setPixmap(pix)
 
     def _paint_slot_outlines(self, p):
@@ -280,6 +369,15 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
             return
         fx, fy = self._widget_to_frame(event.pos())
         idx = self._slot_at(fx, fy)
+        if event.button() == Qt.MouseButton.RightButton and self.focus_on_click:
+            if self._focus >= 0:                        # chuột phải lần nữa → cả tờ
+                self.set_focus(-1)
+            elif idx >= 0 and self.item.slots[idx].path:
+                self.set_focus(idx)                     # chuột phải vào ô → phóng to
+            return
+        if self._focus >= 0 and idx != self._focus:     # bấm ra ngoài ô → cả tờ
+            self.set_focus(-1)
+            return
         if idx != self._sel:
             self._sel = idx
             self.slotSelected.emit(idx)
@@ -321,6 +419,9 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     def wheelEvent(self, event):
         if self._region_mode:
             return
+        if self._focus >= 0 and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.accept()
+            return
         if self._view_wheel(event):          # Ctrl+Scroll → view zoom to cursor
             return
         if self._sel >= 0 and self.item and self.item.slots[self._sel].path:
@@ -335,6 +436,14 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     def keyPressEvent(self, event):
         if self._region_mode and self.item is not None and self._region_key(event):
             return
+        if self._focus >= 0:
+            k = event.key()
+            if k == Qt.Key.Key_Escape:
+                self.set_focus(-1)
+                return
+            if k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+                self.step_focus(-1 if k == Qt.Key.Key_Left else 1)
+                return
         if self._view_key_press(event):
             return
         super().keyPressEvent(event)

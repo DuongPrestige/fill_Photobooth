@@ -35,7 +35,7 @@ tay): [SPEC.md](SPEC.md) §"Fill region resolution".
 → Đổi logic detect/compose: xóa `frames_cache.json` để re-detect (KHÔNG xóa `frames_meta.json`).
 
 ### `models.py` — data model + cache + meta store
-- **Data**: `Slot` (path/zoom/dx/dy), `PtbItem` (frame_path, windows[], slots[]), `render_item()`.
+- **Data**: `Slot` (path/zoom/dx/dy/rotation/brightness/saturation + `copy_from`/`render_dict`), `PtbItem` (frame_path, windows[], slots[]), `render_item()`.
 - **Cache ảnh khung**: `cached_frame()` / `_frame_cache`.
 - **Meta store** `frames_meta.json` (TÁCH khỏi `frames_cache.json`): `resolve_regions()` (manual
   override > auto-detect), `get/set/clear_manual_regions`, `frame_display_name/set_display_name`,

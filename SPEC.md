@@ -12,6 +12,11 @@ Slot:
     path: str | None   # đường dẫn tuyệt đối tới file ảnh
     zoom: float        # multiplier trên cover scale (ZOOM_MIN=1.0 … ZOOM_MAX=4.0)
     dx, dy: float      # pan offset tính bằng pixel frame
+    rotation: float    # độ, xoay ảnh trong ô
+    brightness: float  # -100..100, 0 = giữ nguyên (đường cong gamma)
+    saturation: float  # -100 (đen trắng)..100 (gấp đôi màu), 0 = giữ nguyên
+    # copy_from(other) — copy ảnh + mọi chỉnh sửa (dùng khi đổi khung)
+    # render_dict(img) — dict cho frame_utils.compose_* (nguồn DUY NHẤT)
 
 PtbItem:
     frame_path: str
@@ -251,8 +256,8 @@ Với hàng trăm khung, dựng lại thumbnail là điểm nghẽn chính. Hai 
 - **SingleMode** có `[🗑 Xóa khung]` → `models.delete_frame` (xóa file PNG) + `framesChanged`.
   **BatchMode** có `[🗑 Xóa PTB]` → bỏ PtbItem khỏi `self.items` (KHÔNG xóa file khung).
 - **BatchMode** có `[Đổi khung]` trong màn sửa từng PTB → chọn một frame khác bằng
-  `FrameGallery(multi=False)`, tạo `PtbItem` mới từ `resolve_regions(frame_path)` và copy ảnh/zoom/pan/xoay
-  theo thứ tự slot. Nếu khung mới ít ô hơn và các ô dư đang có ảnh, phải hỏi xác nhận vì ảnh dư sẽ bị
+  `FrameGallery(multi=False)`, tạo `PtbItem` mới từ `resolve_regions(frame_path)` và copy ảnh + mọi chỉnh sửa
+  (`Slot.copy_from`) theo thứ tự slot. Nếu khung mới ít ô hơn và các ô dư đang có ảnh, phải hỏi xác nhận vì ảnh dư sẽ bị
   bỏ khỏi PTB hiện tại (không xóa file ảnh gốc).
 - `BatchMode._generate` deep-copy shapes mỗi PtbItem (`shape_from_any(s.to_dict())`) → sửa vùng
   1 PTB không lây sang PTB khác cùng khung.
@@ -272,6 +277,9 @@ Trước khi viết QSS/dialog/canvas-logic mới, kiểm tra các điểm dùng
   `combo_style()` (QComboBox), `info_button(cb)` (nút ℹ), `show_shortcuts_dialog(parent, sections)`
   (popup phím tắt theo dữ liệu), `unique_path()` (chống ghi đè), `make_checkerboard()`.
   KHÔNG dán lại QSS combo/nút ℹ hay dựng lại dialog phím tắt bằng tay.
+- **Thuộc tính ô ảnh** (`models.Slot`): thêm thuộc tính mới cho ô → sửa `__init__`,
+  `reset_transform`, `copy_from`, `render_dict` trong `Slot` rồi đọc nó trong
+  `frame_utils.draw_slots`. KHÔNG tự dựng dict slot hay copy từng field ở mode/canvas.
 
 ## Output
 
@@ -351,6 +359,42 @@ Every photo slot stores `rotation` in degrees in addition to path, zoom, and
 pan. Rotation applies to the photo inside the slot only; frame geometry and A4
 slot geometry stay fixed. The editor provides 90-degree rotate buttons plus a
 free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
+
+## Thanh công cụ ảnh bên phải + chỉnh màu (độ sáng / bão hòa)
+
+- `StripEditor` chia 2 cột: trái = canvas + nền xem trước + thanh sửa vùng; phải = bảng
+  công cụ ảnh `photo_bar` (rộng `_PANEL_W`), chia mục **Khung hình** (zoom, xoay ±90°,
+  góc), **Màu sắc** (độ sáng, độ bão hòa, "☀ Áp dụng màu cho cả tờ"), **Ảnh** (đổi ảnh,
+  reset). Ở chế độ Sửa vùng bảng phải ẩn → canvas rộng ra.
+- Các thanh màu sinh từ bảng `_ADJUSTMENTS` (thuộc tính Slot, nhãn, tooltip) qua
+  `_make_adjuster`; handler chung `_on_adjust/_show_adjust`.
+  Mỗi thanh = `_StepSlider` (lăn chuột ±1/nấc, cộng dồn touchpad; double-click → 0) +
+  `QSpinBox` gõ số −100…100, đồng bộ 2 chiều; chỉ slider ghi vào `Slot`. Thêm thanh mới = 1 dòng
+  `_ADJUSTMENTS` + field trong `Slot` + xử lý trong `frame_utils.adjust_photo`.
+- `frame_utils.adjust_photo(img, brightness, saturation)` (Pillow, chạy trong C):
+  - Độ sáng = đường cong gamma (`gamma = 2^(-v/100)`, 0.5…2.0): đen/trắng giữ nguyên,
+    tông giữa sáng/tối hơn → ảnh in không bị bạc.
+  - Độ bão hòa = `ImageEnhance.Color` hệ số `1 + v/100` (−100 = đen trắng, +100 = gấp đôi).
+  - Alpha giữ nguyên; cache LRU theo `(QImage.cacheKey(), b, s)` (24 ảnh) → pan/zoom
+    không tính lại.
+- "☀ Áp dụng màu cho cả tờ" chép độ sáng + bão hòa của ô đang chọn sang mọi ô có ảnh của
+  item đang sửa (tờ A4 / strip PTB). Chỉ ảnh bị chỉnh — nền trắng A4 và khung PNG không đổi.
+  "↺ Reset ô" đưa cả hai về 0.
+- Preview, thumbnail và PNG/JPG/PDF đều đi qua `draw_slots` → kết quả xuất = xem trước.
+
+## Phóng to 1 ô + phím tắt xoay
+
+- `StripEditor(focus_on_click=True)` (hiện chỉ A4PhotoMode) → `StripCanvas.focus_on_click`.
+  **Chuột phải** vào ô có ảnh → `set_focus(idx)` (chuột trái = chọn/kéo ảnh như cũ): `_render_focus()` vẽ RIÊNG ô đó lấp đầy widget
+  (`FOCUS_MARGIN`), đúng tỉ lệ ô in, nạp ảnh nét hơn (`FOCUS_PREVIEW_MAX_DIM`). `_scale/_ox/_oy`
+  vẫn là mapping frame↔widget nên kéo ảnh / lăn chuột zoom ảnh dùng nguyên code cũ.
+  Thoát: Esc, chuột phải lần nữa, bấm ra ngoài ô, nút "⤢ Xem cả tờ" (`focusChanged` → hiện/ẩn nút). ← / → sang ô
+  trước/sau (bỏ ô trống). Ctrl+lăn chuột bị chặn khi đang phóng to. Vào Sửa vùng / load_item / clear → `_drop_focus()`
+  (vẫn phát `focusChanged(-1)` để ẩn nút "Xem cả tờ").
+- Phím tắt xoay: `QShortcut` (context `WidgetWithChildrenShortcut`) trong `StripEditor`:
+  Q/E = ∓90°, Shift+Q/E = ∓1°. Ô nhập số (QSpinBox) giữ phím chữ cho việc gõ → khi con trỏ
+  đang ở ô số thì Q/E không xoay. Bỏ qua khi đang ở chế độ Sửa vùng.
+- Thanh bên phải: `_PANEL_W = 360`, chữ 15px (QSS `#photoPanel`).
 
 ## Preview Performance
 

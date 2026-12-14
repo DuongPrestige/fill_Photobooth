@@ -14,6 +14,8 @@ Public API:
     load_image(path)                           -> QImage (ARGB32) or None
     load_image_bounded(path, max_dim)          -> bounded QImage or None
     load_image_preview(path, max_dim)          -> bounded QImage for UI preview
+    adjust_photo(img, brightness, saturation)  -> QImage (mỗi giá trị -100..100)
+    draw_slots(painter, windows, slots)        -> vẽ ảnh vào các ô (dùng chung mọi đường render)
 """
 import os
 import sys
@@ -319,7 +321,63 @@ def load_image_preview(path: str, max_dim: int = 1800) -> QImage | None:
     return load_image_bounded(path, max_dim)
 
 
-def _draw_slots(painter: QPainter, windows: list, slots: list):
+# ──────────────────────────────────────────────
+# Photo colour adjustments (brightness + saturation)
+# ──────────────────────────────────────────────
+_ADJUST_CACHE_MAX = 24
+_adjust_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
+
+
+def _brightness_lut(value: int) -> list[int]:
+    # gamma curve: +100 → gamma 0.5 (sáng hơn), -100 → gamma 2.0 (tối hơn);
+    # đen/trắng giữ nguyên, chỉ tông giữa thay đổi → ảnh in không bị bạc.
+    gamma = 2.0 ** (-value / 100.0)
+    return [min(255, max(0, round(255.0 * (i / 255.0) ** gamma))) for i in range(256)]
+
+
+def _clamp_adjust(value) -> int:
+    return int(round(max(-100.0, min(100.0, value or 0.0))))
+
+
+def adjust_photo(img: QImage, brightness: float = 0.0,
+                 saturation: float = 0.0) -> QImage:
+    """Return a colour-adjusted copy of img (each value -100..100, 0 = unchanged).
+
+    brightness: gamma curve on R/G/B. saturation: -100 = grayscale, +100 = 2x
+    colour (Pillow ImageEnhance.Color). Alpha is preserved. Work happens in C
+    (Pillow); results are LRU-cached by (image, values) so re-rendering the
+    canvas while panning/zooming does not redo it.
+    """
+    b, s = _clamp_adjust(brightness), _clamp_adjust(saturation)
+    if (b == 0 and s == 0) or img is None or img.isNull():
+        return img
+    key = (img.cacheKey(), b, s)
+    hit = _adjust_cache.get(key)
+    if hit is not None:
+        _adjust_cache.move_to_end(key)
+        return hit
+
+    from PIL import Image, ImageEnhance
+    src = img.convertToFormat(QImage.Format.Format_RGBA8888)
+    ptr = src.constBits()
+    ptr.setsize(src.sizeInBytes())
+    pil = Image.frombuffer("RGBA", (src.width(), src.height()), bytes(ptr),
+                           "raw", "RGBA", src.bytesPerLine(), 1)
+    if s:
+        pil = ImageEnhance.Color(pil).enhance(1.0 + s / 100.0)
+    if b:
+        lut = _brightness_lut(b)
+        pil = pil.point(lut * 3 + list(range(256)))     # alpha giữ nguyên
+    data = pil.tobytes("raw", "RGBA")
+    res = QImage(data, pil.width, pil.height, pil.width * 4,
+                 QImage.Format.Format_RGBA8888).copy()
+    _adjust_cache[key] = res
+    while len(_adjust_cache) > _ADJUST_CACHE_MAX:
+        _adjust_cache.popitem(last=False)
+    return res
+
+
+def draw_slots(painter: QPainter, windows: list, slots: list):
     """Draw slot images clipped to their windows using cover-fit + zoom + pan."""
     for win, slot in zip(windows, slots):
         if not slot or slot.get("image") is None:
@@ -334,7 +392,8 @@ def _draw_slots(painter: QPainter, windows: list, slots: list):
             x0, y0, x1, y1 = win
             clip = None
         ww, wh = x1 - x0, y1 - y0
-        photo = slot["image"]
+        photo = adjust_photo(slot["image"], slot.get("brightness", 0.0),
+                             slot.get("saturation", 0.0))
         pw, ph = photo.width(), photo.height()
 
         rotation = slot.get("rotation", 0.0)
@@ -391,7 +450,7 @@ def compose_strip(frame_img: QImage,
         QPainter.RenderHint.SmoothPixmapTransform
     )
 
-    _draw_slots(painter, windows, slots)
+    draw_slots(painter, windows, slots)
 
     # frame on top
     painter.drawImage(QRectF(0, 0, out_w, out_h), frame_img)
@@ -415,7 +474,7 @@ def compose_canvas(size: tuple[int, int],
         QPainter.RenderHint.Antialiasing |
         QPainter.RenderHint.SmoothPixmapTransform
     )
-    _draw_slots(painter, windows, slots)
+    draw_slots(painter, windows, slots)
     painter.end()
     return result
 
@@ -445,6 +504,6 @@ def compose_canvas_scaled(source_size: tuple[int, int],
     )
     if src_w > 0 and src_h > 0:
         painter.scale(out_w / src_w, out_h / src_h)
-        _draw_slots(painter, windows, slots)
+        draw_slots(painter, windows, slots)
     painter.end()
     return result

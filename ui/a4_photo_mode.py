@@ -277,7 +277,8 @@ class A4PhotoMode(QWidget):
         b_del.setStyleSheet(btn_style("#a33"))
         bar.addWidget(b_del)
         v.addLayout(bar)
-        self.editor = StripEditor(allow_region_edit=False, default_bg="#808080")
+        self.editor = StripEditor(allow_region_edit=False, default_bg="#808080",
+                                  focus_on_click=True)
         v.addWidget(self.editor, stretch=1)
         return w
 

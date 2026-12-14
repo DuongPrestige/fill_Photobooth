@@ -60,7 +60,8 @@ Không có test suite hay linter. Mọi thay đổi phải `python main.py` đ�
 
 ```
 PyQt6 >= 6.4.0    # GUI + image compositing (QImage, QPainter)
-Pillow >= 9.0.0   # Chỉ dùng trong create_sample_frames.py, KHÔNG dùng trong app chính
+Pillow >= 9.0.0   # Chỉnh màu ảnh (frame_utils.adjust_photo) + create_sample_frames.py
 ```
 
-App chính (`main.py` + `ui/` + `models.py` + `frame_utils.py`) chỉ dùng **PyQt6**.
+App chính (`main.py` + `ui/` + `models.py` + `frame_utils.py`) dùng **PyQt6**, và **Pillow** cho
+chỉnh độ bão hòa/độ sáng ảnh (`frame_utils.adjust_photo`, import lười bên trong hàm).

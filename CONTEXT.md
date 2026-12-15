@@ -56,6 +56,9 @@ Tạo `QApplication`, `MainWindow`, chạy event loop. Không chứa logic nghi�
 | Dò ô tự động / ghép ảnh / cache detect | `frame_utils.py` |
 | Data model, đọc/ghi `frames_meta.json`, phân loại layout, xóa khung | `models.py` |
 | Làm nét AI: engine, lệnh chạy, cache, hệ số phóng khi in | `enhance.py` |
+| Phiên bản app, repo cập nhật | `constants.py` (`APP_VERSION`, `UPDATE_REPO`) |
+| Kiểm tra/tải/cài bản cập nhật (gộp khung, thay exe) | `updater.py` |
+| Build + đóng gói zip + đăng GitHub Release | `release.py` / `release.bat` |
 
 ## Cạm bẫy cục bộ
 
@@ -68,6 +71,9 @@ Tạo `QApplication`, `MainWindow`, chạy event loop. Không chứa logic nghi�
   dùng `Slot.source_path()` (bản làm nét nếu bật), KHÔNG đọc thẳng `slot.path` để vẽ.
 - **`enhance.py`** không import `models`/`ui`; engine là exe ngoài ở `tools/realesrgan/`
   (ngoài git). Cache `cache/enhanced/` đặt tên theo hash(đường dẫn + mtime + size + mức).
+- **`updater.py`** không import `models`/`ui`. Cài đặt chỉ THÊM khung/mục meta chưa có — không
+  ghi đè dữ liệu máy người dùng. Exe đang chạy được đổi tên `.old` rồi thay; `main.py` gọi
+  `cleanup_old_files()` lúc khởi động để xóa.
 - **Đổi interface `Shape`** ảnh hưởng compose + canvas + meta → giữ ổn định, thêm chứ đừng phá.
 
 ## A4 3x3 Photo Sheet Data

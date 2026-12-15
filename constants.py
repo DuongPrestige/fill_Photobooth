@@ -9,6 +9,12 @@ else:
 FRAMES_DIR = os.path.join(BASE, "frames")
 OUTPUT_DIR = os.path.join(BASE, "output")
 
+# ── Phiên bản + cập nhật (GitHub Releases) ───────────────────────────────────
+# Tăng APP_VERSION trước mỗi lần phát hành; tag release trên GitHub = "v" + APP_VERSION.
+APP_VERSION = "1.5.0"
+UPDATE_REPO = "DuongPrestige/fill_Photobooth"   # repo phải công khai để máy khác đọc được
+APP_EXE_NAME = "PhotoboothComposer.exe"         # tên exe cố định trong gói phát hành
+
 # ── Làm nét AI (Real-ESRGAN ncnn-vulkan, chạy local trên GPU) ─────────────────
 # Engine KHÔNG nhúng vào exe: đặt thư mục tools/realesrgan/ cạnh exe (xem AGENTS.md).
 ENHANCE_ENGINE_DIR = os.path.join(BASE, "tools", "realesrgan")

@@ -428,6 +428,25 @@ free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
 - **Tốc độ đo được** (GTX 1650 4GB): ảnh 700px ≈ 8 s, 1000px ≈ 18 s (gồm ~3 s nạp model);
   RTX 3050 ước nhanh 2–3 lần.
 
+## Kiểm tra & cài cập nhật (GitHub Releases)
+
+- **Phiên bản**: `constants.APP_VERSION` (vd "1.5.0"); hiện trên nút góc phải cửa sổ chính.
+- **Nguồn**: `https://api.github.com/repos/<UPDATE_REPO>/releases/latest` (repo phải công khai,
+  không cần token). Có bản mới khi `parse_version(tag) > APP_VERSION` và release có asset
+  `PhotoboothComposer*.zip`.
+- **Khi nào kiểm tra**: tự động 3 s sau khi mở app (ngầm, lỗi mạng thì im lặng) + nút
+  "Kiểm tra cập nhật" (báo lỗi/đã mới nhất). Có bản mới → nút đổi xanh "⬆ Có bản mới vX" và
+  mở hộp thoại với ghi chú phát hành.
+- **Cập nhật ngay** (chỉ khi chạy từ exe): tải zip vào `_update_tmp/` (tiến độ, Hủy được) →
+  giải nén → `frames/` chỉ thêm file chưa có → `frames_meta.json`/`frames_cache.json` chỉ thêm
+  khóa chưa có (vùng đã chỉnh trên máy giữ nguyên) → chép `tools/realesrgan/` nếu chưa có →
+  đổi tên exe đang chạy thành `.old`, chép exe mới vào đúng tên cũ (giữ shortcut) → chạy lại
+  (env `PYINSTALLER_RESET_ENVIRONMENT=1`) và thoát. Lần mở sau xóa `.old` + `_update_tmp/`.
+- **Gói phát hành** (`release.py`): zip `PhotoboothComposer_v<ver>.zip` gồm thư mục
+  `PhotoboothComposer/` chứa `PhotoboothComposer.exe`, `frames/`, `frames_meta.json`,
+  `frames_cache.json`, `tools/realesrgan/`, `HUONG_DAN.txt`. Máy mới: tải zip từ trang Releases,
+  giải nén, chạy exe.
+
 ## Preview Performance
 
 Interactive previews are intentionally lower resolution than export output.

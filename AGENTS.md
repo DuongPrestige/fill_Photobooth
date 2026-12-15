@@ -48,6 +48,11 @@ python main.py
 build.bat
 # Mỗi lần build tạo file version mới ở thư mục gốc, ví dụ PhotoboothComposer_v1.1.exe, v1.2...
 
+# Phát hành bản mới cho các máy (tự cập nhật): tăng APP_VERSION trong constants.py,
+# commit + push, rồi:
+release.bat            # = python release.py: build exe + zip (exe, frames, tools) + gh release create
+python release.py --no-publish   # chỉ tạo dist/PhotoboothComposer_v<ver>.zip
+
 # Tạo 50 frame mẫu để test
 python create_sample_frames.py
 ```
@@ -68,6 +73,14 @@ tools/realesrgan/models/realesrgan-x4plus.param
 Cần card đồ họa hỗ trợ Vulkan + driver mới (đã chạy tốt GTX 1650 / RTX 3050). Thiếu thư mục
 này app vẫn chạy, chỉ tắt chức năng làm nét. Ảnh đã làm nét lưu ở `cache/enhanced/` (≤ 2 GB).
 Khi phát hành exe: copy kèm thư mục `tools/` cạnh exe.
+
+### Phát hành & tự cập nhật
+
+Bản phát hành là file zip đính kèm GitHub Release `v<APP_VERSION>` của repo công khai
+`DuongPrestige/fill_Photobooth`. Máy mới: tải zip ở trang Releases → giải nén → chạy exe.
+Máy đã cài: app tự kiểm tra khi mở và có nút "Kiểm tra cập nhật" (chi tiết: SPEC.md).
+Đăng release tự động cần GitHub CLI (`winget install GitHub.cli` → `gh auth login`); không có
+thì `release.py` in hướng dẫn tải zip lên trang Releases bằng tay.
 
 Không có test suite hay linter. Mọi thay đổi phải `python main.py` để kiểm tra thủ công.
 

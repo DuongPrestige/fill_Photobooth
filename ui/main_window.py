@@ -1,8 +1,11 @@
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QStackedWidget,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 
+from constants import APP_VERSION, GREEN
+from ui.helpers import btn_style
+from ui.update_dialog import CheckThread, UpdateDialog
 from ui.single_mode import SingleMode
 from ui.batch_mode import BatchMode
 from ui.a4_photo_mode import A4PhotoMode
@@ -37,6 +40,15 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _, idx=i: self._set_mode(idx))
             switch.addWidget(b)
         switch.addStretch()
+        self.btn_update = QPushButton(f"v{APP_VERSION} · Kiểm tra cập nhật")
+        self.btn_update.setFixedHeight(40)
+        self.btn_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update.setStyleSheet(
+            "QPushButton { background:#2d2d2d; color:#aaa; border:1px solid #444;"
+            "border-radius:6px; font-size:13px; padding:0 12px; }"
+            "QPushButton:hover { background:#3a3a3a; color:#fff; }")
+        self.btn_update.clicked.connect(self._open_update_dialog)
+        switch.addWidget(self.btn_update)
         root.addLayout(switch)
 
         self.pages = QStackedWidget()
@@ -57,6 +69,29 @@ class MainWindow(QMainWindow):
         self.frame_manager.layoutChanged.connect(self._refresh_layout_filters)
 
         self._set_mode(0)
+
+        # tự kiểm tra bản mới (im lặng, luồng nền) sau khi cửa sổ đã hiện
+        self._update_info = None
+        self._startup_check = CheckThread(self)
+        self._startup_check.found.connect(self._on_startup_check)
+        QTimer.singleShot(3000, self._startup_check.start)
+
+    # ── cập nhật ─────────────────────────────────────────────────────────────
+    def _on_startup_check(self, info):
+        if info is None:
+            return
+        self._update_info = info
+        self.btn_update.setText(f"⬆ Có bản mới v{info['version']}")
+        self.btn_update.setStyleSheet(btn_style(GREEN))
+        self._open_update_dialog()
+
+    def _open_update_dialog(self):
+        UpdateDialog(self, self._update_info).exec()
+
+    def closeEvent(self, event):
+        if self._startup_check.isRunning():
+            self._startup_check.wait(11000)
+        super().closeEvent(event)
 
     def _reload_all_galleries(self):
         self.single_mode.gallery.reload()

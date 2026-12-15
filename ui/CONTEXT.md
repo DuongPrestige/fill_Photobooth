@@ -85,6 +85,13 @@ phẳng; lưu tay bằng nút (`_on_region_mutated` chỉ emit). `FrameManager`:
 ### `main_window.py` — `MainWindow`
 Switch 3 mode (`_mode_btns` + `QStackedWidget`). Fan-out: `framesChanged → _reload_all_galleries`
 (reload cả 3 gallery), `layoutChanged → _refresh_layout_filters`. Theme dark ở `_apply_theme`.
+Nút `vX · Kiểm tra cập nhật` góc phải; 3 s sau khi mở tự kiểm tra ngầm (`CheckThread`),
+có bản mới thì đổi nút sang xanh và mở `UpdateDialog`.
+
+### `update_dialog.py` — `UpdateDialog` (kiểm tra / tải / cài cập nhật)
+`CheckThread` + `InstallThread` (QThread) gọi `updater.py`; hộp thoại hiện ghi chú phát hành,
+tiến độ tải, Hủy; cài xong `updater.restart()` rồi `QApplication.quit()`. Chạy từ mã nguồn thì
+nút "Cập nhật ngay" bị tắt (dùng git pull).
 
 ### `enhance_runner.py` — `EnhanceQueue` (chạy làm nét AI nền)
 Hàng đợi QProcess gọi engine Real-ESRGAN lần lượt, đọc % từ output, gán `slot.enhanced_path`.
@@ -110,6 +117,7 @@ so sánh chia đôi (`StripCanvas.set_compare`), xóa cache. StripEditor gọi `
 | Xuất PDF A4 in màu (bố cục, kích thước, DPI) | `pdf_export.py` (+ `constants.PDF_*`) |
 | CRUD khung / phân loại / sửa vùng khung | `frame_manager.py` |
 | Thêm mode mới / nối signal | `main_window.py` |
+| Giao diện kiểm tra/cài cập nhật | `update_dialog.py` (logic ở `updater.py` gốc) |
 
 ## Cạm bẫy cục bộ (đọc kỹ trước khi sửa)
 

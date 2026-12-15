@@ -58,6 +58,13 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
 - Engine Real-ESRGAN là exe ngoài, KHÔNG commit vào git (`tools/` bị ignore) — xem AGENTS.md
 - Đổi cách xử lý ảnh ra (mức, kích thước) → nhớ đổi khóa trong `cache_path()` để không dùng nhầm cache cũ
 
+### Khi phát hành phiên bản mới / sửa `updater.py`
+- Tăng `APP_VERSION` trong `constants.py` → commit + push → chạy `release.bat` (tag `v<APP_VERSION>`).
+  Không tăng version thì máy khác KHÔNG thấy bản mới (so sánh theo số version).
+- Tên zip phải khớp `PhotoboothComposer*.zip`, exe trong zip tên `APP_EXE_NAME` — updater tìm theo đó.
+- Cài đặt chỉ được THÊM khung/mục meta chưa có; KHÔNG ghi đè `frames_meta.json`/khung của máy người dùng.
+- `updater.py` chỉ dùng thư viện chuẩn + `constants`; mạng/ghi file chạy ở luồng nền (`ui/update_dialog.py`).
+
 ### Khi sửa `models.py`
 - Được import `constants`, `frame_utils`, `shapes`; KHÔNG import từ `ui/`
 - Đổi ảnh của ô: `Slot.set_photo(path)` (KHÔNG gán `slot.path =`); vẽ/xuất dùng `Slot.source_path()`

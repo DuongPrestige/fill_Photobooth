@@ -25,3 +25,7 @@ app.py.bak
 # Làm nét AI: engine Real-ESRGAN tải riêng (xem AGENTS.md) + cache ảnh đã làm nét
 tools/
 cache/
+
+# Tự cập nhật: file tạm khi tải/cài bản mới
+_update_tmp/
+*.exe.old

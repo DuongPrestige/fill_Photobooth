@@ -13,15 +13,17 @@ shapes.py               Pure logic hình vùng fill, KHÔNG import local (chỉ 
 constants.py            Hằng số + đường dẫn, không import local nào
 models.py               Data model + cache + meta store — import constants, frame_utils, shapes
 enhance.py              Làm nét AI (logic thuần: engine/lệnh/cache/ảnh vào-ra) — import constants, KHÔNG import ui
+updater.py              Kiểm tra/tải/cài bản cập nhật từ GitHub Releases (logic thuần) — import constants, KHÔNG import ui
+release.py              Script dev (không nằm trong exe): build exe + đóng gói zip + đăng GitHub Release
 ui/                     Toàn bộ GUI — import models, constants, frame_utils, shapes
-main.py                 Entry point — import constants, ui.main_window
+main.py                 Entry point — import constants, ui.main_window, updater
 ```
 
 ## File map
 
 ```
 main.py                 Entry point: tạo QApplication, MainWindow, chạy event loop
-constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, ACCENT, GREEN, ZOOM_*, OV_*
+constants.py            BASE/FRAMES_DIR/OUTPUT_DIR, APP_VERSION/UPDATE_REPO/APP_EXE_NAME, ACCENT, GREEN, ZOOM_*, OV_*
 shapes.py               Shape → _BBoxShape → RectShape/EllipseShape; StarShape; PolygonShape; shape_from_any()
 models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
                         LAYOUTS, get_layout(), set_layout(), guess_layout()
@@ -30,6 +32,8 @@ frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_ima
 enhance.py              engine_path()/available(), build_command(), parse_progress(), image_size(),
                         upsample_factor(), cache_path()/cached()/prune_cache()/clear_cache(),
                         prepare_input(), finalize_output()  ← Real-ESRGAN ncnn-vulkan (tools/realesrgan/)
+updater.py              check_latest(), download(), install(), restart(), cleanup_old_files(), parse_version()
+release.py              build_exe(), make_zip(), publish()  ← chạy bằng release.bat
 
 ui/
   __init__.py
@@ -48,7 +52,8 @@ ui/
   batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
   frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung; mix ViewportZoomMixin + RegionEditMixin
                         Signals: framesChanged, layoutChanged
-  main_window.py        MainWindow    ← switch 3 mode + fan-out reload/refresh gallery
+  update_dialog.py      CheckThread, InstallThread, UpdateDialog ← kiểm tra/tải/cài cập nhật (luồng nền)
+  main_window.py        MainWindow    ← switch mode + fan-out reload/refresh gallery + nút/tự kiểm tra cập nhật
 ```
 
 > ⚠️ `app.py.bak` là bản code GỘP cũ (monolith trước khi tách module). KHÔNG sửa,
@@ -63,6 +68,7 @@ frame_utils ──────────────────────�
 shapes ─────────────────────────────────────────────── (no local imports)
 models          ← constants, frame_utils, shapes
 enhance         ← constants                              (logic thuần, chỉ PyQt6.QtGui để đọc/ghi ảnh)
+updater         ← constants                              (logic thuần, chỉ thư viện chuẩn)
 ui/helpers      ← (chỉ PyQt6)
 ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
 ui/viewport_zoom ← (chỉ PyQt6; controller thuần, KHÔNG import models)
@@ -75,8 +81,9 @@ ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas, ui.enhance_
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
 ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor, ui.pdf_export
 ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit, ui.viewport_zoom
-ui/main_window   ← ui.single_mode, ui.batch_mode, ui.frame_manager
-main             ← constants, ui.main_window
+ui/update_dialog ← constants, updater, ui.helpers
+ui/main_window   ← constants, ui.helpers, ui.update_dialog, ui.single_mode, ui.batch_mode, ui.frame_manager
+main             ← constants, ui.main_window, updater
 ```
 
 ## A4 3x3 Photo Sheet Additions

@@ -86,6 +86,15 @@ phẳng; lưu tay bằng nút (`_on_region_mutated` chỉ emit). `FrameManager`:
 Switch 3 mode (`_mode_btns` + `QStackedWidget`). Fan-out: `framesChanged → _reload_all_galleries`
 (reload cả 3 gallery), `layoutChanged → _refresh_layout_filters`. Theme dark ở `_apply_theme`.
 
+### `enhance_runner.py` — `EnhanceQueue` (chạy làm nét AI nền)
+Hàng đợi QProcess gọi engine Real-ESRGAN lần lượt, đọc % từ output, gán `slot.enhanced_path`.
+Logic ảnh/lệnh/cache ở `enhance.py` (gốc). Không đụng widget.
+
+### `enhance_panel.py` — `EnhancePanel` (mục "LÀM NÉT (AI)" trên thanh bên phải)
+Trạng thái độ nét, mức Nhẹ/Mạnh, làm nét ô này / cả trang, tiến trình + Hủy, dùng bản làm nét,
+so sánh chia đôi (`StripCanvas.set_compare`), xóa cache. StripEditor gọi `on_item_loaded()` /
+`on_slot_selected()` / `refresh()`.
+
 ## Muốn sửa … → file
 
 | Việc | File |

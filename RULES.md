@@ -52,8 +52,15 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
   và editor helpers `translate()`, `handles()`, `move_handle()`, `from_bbox()`
 - Thêm Shape mới → đăng ký trong `Shape.from_dict()` và `RegionEditorCanvas._cls_for()`
 
+### Khi sửa `enhance.py` (làm nét AI)
+- Chỉ import `constants` + PyQt6.QtGui/QtCore; KHÔNG import `models`/`ui` (logic thuần)
+- Không chạy tiến trình ở đây — chạy nền + tiến độ thuộc `ui/enhance_runner.py` (QProcess)
+- Engine Real-ESRGAN là exe ngoài, KHÔNG commit vào git (`tools/` bị ignore) — xem AGENTS.md
+- Đổi cách xử lý ảnh ra (mức, kích thước) → nhớ đổi khóa trong `cache_path()` để không dùng nhầm cache cũ
+
 ### Khi sửa `models.py`
 - Được import `constants`, `frame_utils`, `shapes`; KHÔNG import từ `ui/`
+- Đổi ảnh của ô: `Slot.set_photo(path)` (KHÔNG gán `slot.path =`); vẽ/xuất dùng `Slot.source_path()`
 - Mọi state thay đổi (`slot.zoom`, `slot.dx/dy`) phải gọi `canvas.clamp_slot()` sau đó
 - Layout tag nằm cùng entry với `display_name`/`regions` trong `frames_meta.json`
 

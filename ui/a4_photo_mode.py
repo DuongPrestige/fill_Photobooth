@@ -177,7 +177,7 @@ class A4PhotoMode(QWidget):
         for start in range(0, len(chosen), A4_PHOTO_SLOTS):
             item = new_a4_photo_item()
             for si, ph in enumerate(chosen[start:start + A4_PHOTO_SLOTS]):
-                item.slots[si].path = ph
+                item.slots[si].set_photo(ph)
             self.items.append(item)
         self._populate_overview()
         self.stack.setCurrentIndex(1)

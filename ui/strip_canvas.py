@@ -21,6 +21,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
     """
     slotSelected = pyqtSignal(int)  # slot index, or -1 when deselected
     focusChanged = pyqtSignal(int)  # slot đang phóng to, hoặc -1
+    compareChanged = pyqtSignal(bool)  # bật/tắt so sánh gốc / làm nét
     A4_PREVIEW_MAX_DIM = 1200
     FOCUS_PREVIEW_MAX_DIM = 2600    # ảnh nét hơn khi phóng to 1 ô
     FOCUS_MARGIN = 0.92
@@ -47,6 +48,13 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self.focus_on_click = False
         self._focus = -1
         self._focus_img = None
+        self._focus_orig_img = None
+
+        # so sánh gốc / làm nét: chia đôi khung nhìn (trái gốc, phải làm nét)
+        self._compare = False
+        self._orig_imgs: list = []
+        # ô đang làm nét AI: idx → % (vẽ lớp phủ tiến trình)
+        self._busy: dict[int, float] = {}
 
         # display-to-frame coordinate mapping
         self._scale = 1.0
@@ -89,11 +97,9 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
             self._frame_img.fill(Qt.GlobalColor.white)
         else:
             self._frame_img = None
-        max_dim = self.A4_PREVIEW_MAX_DIM if getattr(item, "canvas_size", None) else 1800
-        self._slot_imgs = [
-            fu.load_image_preview(s.path, max_dim) if s.path else None
-            for s in item.slots
-        ]
+        self._slot_imgs = self._load_imgs(original=False)
+        self._orig_imgs = self._load_imgs(original=True) if self._compare else []
+        self._busy = {}
         self._sel = -1
         self._drop_focus()
         self._reset_interaction()
@@ -104,19 +110,70 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self.item = None
         self._frame_img = None
         self._slot_imgs = []
+        self._orig_imgs = []
+        self._busy = {}
         self._sel = -1
         self._drop_focus()
         self._reset_interaction()
         self.setText("Chọn khung để bắt đầu")
         self.setPixmap(QPixmap())
 
+    # ── nạp ảnh xem trước (bản làm nét nếu có / ảnh gốc khi so sánh) ─────────
+    def _preview_dim(self) -> int:
+        return self.A4_PREVIEW_MAX_DIM if getattr(self.item, "canvas_size", None) else 1800
+
+    def _slot_img(self, s: Slot, original: bool, max_dim: int):
+        src = s.path if original else s.source_path()
+        return fu.load_image_preview(src, max_dim) if src else None
+
+    def _load_imgs(self, original: bool) -> list:
+        dim = self._preview_dim()
+        return [self._slot_img(s, original, dim) for s in self.item.slots]
+
     def reload_slot_image(self, idx: int):
         s = self.item.slots[idx]
-        max_dim = self.A4_PREVIEW_MAX_DIM if getattr(self.item, "canvas_size", None) else 1800
-        self._slot_imgs[idx] = fu.load_image_preview(s.path, max_dim) if s.path else None
+        self._slot_imgs[idx] = self._slot_img(s, False, self._preview_dim())
+        if self._compare and idx < len(self._orig_imgs):
+            self._orig_imgs[idx] = self._slot_img(s, True, self._preview_dim())
         if idx == self._focus:
             self._load_focus_img()
         self._render()
+
+    # ── so sánh gốc / làm nét + lớp phủ tiến trình ───────────────────────────
+    @property
+    def comparing(self) -> bool:
+        return self._compare
+
+    def set_compare(self, on: bool):
+        self._compare = bool(on) and self.item is not None
+        if self._compare:
+            self._orig_imgs = self._load_imgs(original=True)
+            if self._focus >= 0:
+                self._load_focus_img()
+        else:
+            self._orig_imgs = []
+            self._focus_orig_img = None
+        self._drag = None
+        self._render()
+        self.compareChanged.emit(self._compare)
+
+    def set_busy(self, idx: int, pct: float | None):
+        """Đánh dấu ô idx đang làm nét (pct 0..100) hoặc xong (None)."""
+        if pct is None:
+            self._busy.pop(idx, None)
+        else:
+            self._busy[idx] = pct
+        self._render()
+
+    def mark_busy(self, idx: int, pct: float = -1):
+        """Như set_busy nhưng không vẽ lại (gọi _render sau khi đánh dấu nhiều ô)."""
+        self._busy[idx] = pct
+
+    def clear_busy(self, idx: int | None = None):
+        if idx is None:
+            self._busy.clear()
+        else:
+            self._busy.pop(idx, None)
 
     @property
     def selected(self) -> int:
@@ -134,14 +191,17 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
 
     def _load_focus_img(self):
         s = self.item.slots[self._focus] if self._focus >= 0 else None
-        self._focus_img = (fu.load_image_preview(s.path, self.FOCUS_PREVIEW_MAX_DIM)
-                           if s is not None and s.path else None)
+        dim = self.FOCUS_PREVIEW_MAX_DIM
+        self._focus_img = self._slot_img(s, False, dim) if s is not None else None
+        self._focus_orig_img = (self._slot_img(s, True, dim)
+                                if s is not None and self._compare else None)
 
     def _drop_focus(self):
         """Bỏ phóng to không vẽ lại (load/clear/sửa vùng) nhưng vẫn báo cho editor."""
         was = self._focus
         self._focus = -1
         self._focus_img = None
+        self._focus_orig_img = None
         if was >= 0:
             self.focusChanged.emit(-1)
 
@@ -189,11 +249,15 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self.item.windows.append(shape)
         self.item.slots.append(Slot())
         self._slot_imgs.append(None)
+        if self._compare:
+            self._orig_imgs.append(None)
 
     def _on_region_removed(self, idx):
         self.item.windows.pop(idx)
         self.item.slots.pop(idx)
         self._slot_imgs.pop(idx)
+        if idx < len(self._orig_imgs):
+            self._orig_imgs.pop(idx)
 
     def _on_region_mutated(self):
         # geometry changed → refit any photos, then auto-save to the frame
@@ -204,31 +268,63 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         self._render()
 
     # ── rendering ────────────────────────────────────────────────────────────
-    def _build_slot_dicts(self):
-        return [s.render_dict(img) for s, img in zip(self.item.slots, self._slot_imgs)]
+    def _build_slot_dicts(self, imgs: list | None = None):
+        imgs = self._slot_imgs if imgs is None else imgs
+        return [s.render_dict(img) for s, img in zip(self.item.slots, imgs)]
 
-    # viewport zoom/pan (reset_view, _clamp_view_pan, _widget_to_frame) comes
-    # from ViewportZoomMixin
+    # viewport zoom/pan (reset_view, _clamp_view_pan) comes from ViewportZoomMixin
+
+    def _widget_to_frame(self, pos) -> tuple[float, float]:
+        # khi so sánh, nửa trái là bản sao của nửa phải → dời về cùng toạ độ
+        x = pos.x()
+        if self._compare and not self._region_mode and x < self.width() // 2:
+            x += self.width() // 2
+        return (x - self._ox) / self._scale, (pos.y() - self._oy) / self._scale
 
     def _render(self):
         if self.item is None or self._frame_img is None:
             return
-        if self._focus >= 0 and not self._region_mode:
-            self._render_focus()
-            return
-        fw, fh = self._frame_img.width(), self._frame_img.height()
         ww, wh = self.width(), self.height()
+        if self._compare and not self._region_mode:
+            half = max(1, ww // 2)
+            left, *_ = self._compose_view(half, wh, original=True)
+            right, sc, ox, oy = self._compose_view(half, wh, original=False)
+            pix = QPixmap(ww, wh)
+            pix.fill(QColor(self._bg))
+            p = QPainter(pix)
+            p.drawPixmap(0, 0, left)
+            p.drawPixmap(half, 0, right)
+            p.setPen(QPen(QColor(ACCENT), 2))
+            p.drawLine(half, 0, half, wh)
+            for x, label in ((0, "ẢNH GỐC"), (half, "LÀM NÉT AI")):
+                p.fillRect(QRectF(x + 8, wh - 34, 130, 26), QColor(0, 0, 0, 170))
+                p.setPen(QColor("white"))
+                p.drawText(QRectF(x + 8, wh - 34, 130, 26),
+                           Qt.AlignmentFlag.AlignCenter, label)
+            p.end()
+            self._scale, self._ox, self._oy = sc, ox + half, oy
+        else:
+            pix, self._scale, self._ox, self._oy = self._compose_view(ww, wh, original=False)
+        self.setPixmap(pix)
+
+    def _compose_view(self, ww: int, wh: int, original: bool):
+        """Vẽ cả tờ (hoặc ô đang phóng to) vào pixmap ww×wh.
+        Trả về (pixmap, scale, ox, oy) — mapping frame→pixmap này."""
+        if self._focus >= 0 and not self._region_mode:
+            return self._compose_focus(ww, wh, original)
+        imgs = self._orig_imgs if original else self._slot_imgs
+        fw, fh = self._frame_img.width(), self._frame_img.height()
         fit_scale = min(ww / fw, wh / fh) * 0.97
-        self._scale = fit_scale * self._view_zoom
-        disp_w = max(1, int(fw * self._scale))
-        disp_h = max(1, int(fh * self._scale))
+        scale = fit_scale * self._view_zoom
+        disp_w = max(1, int(fw * scale))
+        disp_h = max(1, int(fh * scale))
         self._clamp_view_pan(disp_w, disp_h, ww, wh)
-        self._ox = (ww - disp_w) / 2 + self._view_pan_x
-        self._oy = (wh - disp_h) / 2 + self._view_pan_y
+        ox = (ww - disp_w) / 2 + self._view_pan_x
+        oy = (wh - disp_h) / 2 + self._view_pan_y
 
         if self.item.frame_path:
             composed = fu.compose_strip(
-                self._frame_img, self.item.windows, self._build_slot_dicts(), "PNG"
+                self._frame_img, self.item.windows, self._build_slot_dicts(imgs), "PNG"
             )
             strip_pix = QPixmap.fromImage(composed).scaled(
                 disp_w, disp_h,
@@ -238,7 +334,7 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         else:
             composed = fu.compose_canvas_scaled(
                 (fw, fh), (disp_w, disp_h),
-                self.item.windows, self._build_slot_dicts(), "PNG"
+                self.item.windows, self._build_slot_dicts(imgs), "PNG"
             )
             strip_pix = QPixmap.fromImage(composed)
 
@@ -248,41 +344,44 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         pix.fill(QColor(self._bg))
         p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.drawPixmap(int(self._ox), int(self._oy), strip_pix)
+        p.drawPixmap(int(ox), int(oy), strip_pix)
         p.save()
-        p.translate(self._ox, self._oy)
+        p.translate(ox, oy)
         if self._region_mode:
-            self._paint_regions(p, self._scale)
+            self._paint_regions(p, scale)
         else:
-            self._paint_slot_outlines(p)
+            self._paint_slot_outlines(p, scale)
+            if not original:
+                self._paint_busy(p, scale)
         p.restore()
         p.end()
+        return pix, scale, ox, oy
 
-        self.setPixmap(pix)
-
-    def _render_focus(self):
-        """Vẽ riêng ô đang phóng to, lấp đầy widget, đúng tỉ lệ ô in."""
+    def _compose_focus(self, ww: int, wh: int, original: bool):
+        """Vẽ riêng ô đang phóng to, lấp đầy pixmap, đúng tỉ lệ ô in."""
         idx = self._focus
         win = self.item.windows[idx]
         x0, y0, x1, y1 = win.bounds()
         sw, sh = max(1.0, x1 - x0), max(1.0, y1 - y0)
-        ww, wh = self.width(), self.height()
-        self._scale = min(ww / sw, wh / sh) * self.FOCUS_MARGIN
-        self._ox = (ww - sw * self._scale) / 2 - x0 * self._scale
-        self._oy = (wh - sh * self._scale) / 2 - y0 * self._scale
+        scale = min(ww / sw, wh / sh) * self.FOCUS_MARGIN
+        ox = (ww - sw * scale) / 2 - x0 * scale
+        oy = (wh - sh * scale) / 2 - y0 * scale
 
         pix = QPixmap(ww, wh)
         pix.fill(QColor(self._bg))
         p = QPainter(pix)
         p.setRenderHints(QPainter.RenderHint.Antialiasing
                          | QPainter.RenderHint.SmoothPixmapTransform)
-        p.translate(self._ox, self._oy)
-        p.scale(self._scale, self._scale)
+        p.translate(ox, oy)
+        p.scale(scale, scale)
         p.save()
         p.setClipPath(win.clip_path())
         p.fillRect(QRectF(x0, y0, sw, sh), QColor("white"))
         p.restore()
-        img = self._focus_img or self._slot_imgs[idx]
+        if original:
+            img = self._focus_orig_img or (self._orig_imgs[idx] if idx < len(self._orig_imgs) else None)
+        else:
+            img = self._focus_img or self._slot_imgs[idx]
         fu.draw_slots(p, [win], [self.item.slots[idx].render_dict(img)])
         if self.item.frame_path:          # khung PNG phủ lên phần ô
             p.save()
@@ -292,19 +391,35 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
         p.resetTransform()
         p.setPen(QPen(QColor(ACCENT), 2))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(QTransform(self._scale, 0, 0, self._scale, self._ox, self._oy)
-                   .map(win.clip_path()))
-        p.setPen(QColor(220, 220, 220))
-        p.drawText(12, 22, f"Ô {idx + 1} — Esc / chuột phải / bấm ra ngoài: xem cả tờ · ← →: ô trước/sau")
+        p.drawPath(QTransform(scale, 0, 0, scale, ox, oy).map(win.clip_path()))
+        if not original:
+            p.translate(ox, oy)
+            self._paint_busy(p, scale)
+            p.resetTransform()
+        if not self._compare:
+            p.setPen(QColor(220, 220, 220))
+            p.drawText(12, 22, f"Ô {idx + 1} — Esc / chuột phải / bấm ra ngoài: xem cả tờ · ← →: ô trước/sau")
         p.end()
-        self.setPixmap(pix)
+        return pix, scale, ox, oy
 
-    def _paint_slot_outlines(self, p):
-        xform = QTransform().scale(self._scale, self._scale)
+    def _paint_busy(self, p, scale: float):
+        """Lớp phủ tối + "✨ Đang làm nét xx%" trên các ô đang chạy AI."""
+        for idx, pct in self._busy.items():
+            if not (0 <= idx < len(self.item.windows)):
+                continue
+            x0, y0, x1, y1 = self.item.windows[idx].bounds()
+            r = QRectF(x0 * scale, y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale)
+            p.fillRect(r, QColor(0, 0, 0, 140))
+            p.setPen(QColor("white"))
+            txt = "✨ Đang chờ…" if pct < 0 else f"✨ Đang làm nét\n{pct:.0f}%"
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, txt)
+
+    def _paint_slot_outlines(self, p, scale: float):
+        xform = QTransform().scale(scale, scale)
         for i, win in enumerate(self.item.windows):
             x0, y0, x1, y1 = win.bounds()
-            r = QRectF(x0 * self._scale, y0 * self._scale,
-                       (x1 - x0) * self._scale, (y1 - y0) * self._scale)
+            r = QRectF(x0 * scale, y0 * scale,
+                       (x1 - x0) * scale, (y1 - y0) * scale)
             empty = self.item.slots[i].path is None
             if i == self._sel:
                 pen = QPen(QColor(ACCENT), 3, Qt.PenStyle.SolidLine)
@@ -441,6 +556,11 @@ class StripCanvas(ViewportZoomMixin, RegionEditMixin, QLabel):
             if k == Qt.Key.Key_Escape:
                 self.set_focus(-1)
                 return
+        if self._compare and event.key() == Qt.Key.Key_Escape:
+            self.set_compare(False)
+            return
+        if self._focus >= 0:
+            k = event.key()
             if k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
                 self.step_focus(-1 if k == Qt.Key.Key_Left else 1)
                 return

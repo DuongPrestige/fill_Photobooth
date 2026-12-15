@@ -21,3 +21,7 @@ output/
 
 # Local backup (original monolith is in git history)
 app.py.bak
+
+# Làm nét AI: engine Real-ESRGAN tải riêng (xem AGENTS.md) + cache ảnh đã làm nét
+tools/
+cache/

@@ -218,7 +218,7 @@ def cached_frame(path: str) -> QImage | None:
 # ── Data model ────────────────────────────────────────────────────────────────
 class Slot:
     __slots__ = ("path", "zoom", "dx", "dy", "rotation", "brightness",
-                 "saturation")
+                 "saturation", "enhanced_path", "enhance_level", "use_enhanced")
 
     def __init__(self):
         self.path: str | None = None
@@ -228,6 +228,24 @@ class Slot:
         self.rotation: float = 0.0
         self.brightness: float = 0.0   # -100..100, 0 = giữ nguyên
         self.saturation: float = 0.0   # -100 (đen trắng)..100, 0 = giữ nguyên
+        self.enhanced_path: str | None = None   # bản làm nét AI (file cache), nếu có
+        self.enhance_level: str | None = None   # "light" / "strong"
+        self.use_enhanced: bool = True          # tắt để quay về ảnh gốc, giữ cache
+
+    def set_photo(self, path: str | None):
+        """Đổi ảnh của ô — bỏ bản làm nét của ảnh cũ (KHÔNG gán .path trực tiếp)."""
+        self.path = path
+        self.enhanced_path = None
+        self.enhance_level = None
+        self.use_enhanced = True
+
+    def is_enhanced(self) -> bool:
+        return bool(self.path and self.enhanced_path and self.use_enhanced
+                    and os.path.isfile(self.enhanced_path))
+
+    def source_path(self) -> str | None:
+        """Ảnh dùng để vẽ/xuất: bản làm nét nếu đang bật, ngược lại ảnh gốc."""
+        return self.enhanced_path if self.is_enhanced() else self.path
 
     def reset_transform(self):
         self.zoom = 1.0
@@ -244,6 +262,9 @@ class Slot:
         self.rotation = other.rotation
         self.brightness = other.brightness
         self.saturation = other.saturation
+        self.enhanced_path = other.enhanced_path
+        self.enhance_level = other.enhance_level
+        self.use_enhanced = other.use_enhanced
 
     def render_dict(self, image: QImage | None) -> dict | None:
         """Slot dict consumed by frame_utils compose_* (None when no image)."""
@@ -311,13 +332,14 @@ def _slot_dicts(item: PtbItem, bounded: bool = False,
                 render_scale: float = 1.0) -> list:
     slot_dicts = []
     for i, s in enumerate(item.slots):
-        if s.path:
+        src = s.source_path()
+        if src:
             if bounded:
                 img = fu.load_image_bounded(
-                    s.path, _slot_decode_max_dim(item, i, render_scale)
+                    src, _slot_decode_max_dim(item, i, render_scale)
                 )
             else:
-                img = fu.load_image(s.path)
+                img = fu.load_image(src)
             slot_dicts.append(s.render_dict(img))
         else:
             slot_dicts.append(None)

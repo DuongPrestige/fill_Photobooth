@@ -382,7 +382,7 @@ class BatchMode(QWidget):
             n = len(own)
             item = PtbItem(frame_path, own, n)
             for si, ph in enumerate(chosen[start:start + n]):
-                item.slots[si].path = ph
+                item.slots[si].set_photo(ph)
             self.items.append(item)
             start += n
             gi += 1

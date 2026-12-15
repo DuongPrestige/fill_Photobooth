@@ -55,6 +55,7 @@ Tạo `QApplication`, `MainWindow`, chạy event loop. Không chứa logic nghi�
 | Hình vùng fill (toán/clip/hit-test) hoặc thêm hình mới | `shapes.py` |
 | Dò ô tự động / ghép ảnh / cache detect | `frame_utils.py` |
 | Data model, đọc/ghi `frames_meta.json`, phân loại layout, xóa khung | `models.py` |
+| Làm nét AI: engine, lệnh chạy, cache, hệ số phóng khi in | `enhance.py` |
 
 ## Cạm bẫy cục bộ
 
@@ -63,6 +64,10 @@ Tạo `QApplication`, `MainWindow`, chạy event loop. Không chứa logic nghi�
   `frames_meta.json` (dữ liệu người dùng: tên + vùng sửa tay + layout — KHÔNG xóa để "reset dò").
 - **`resolve_regions` là cửa ngõ** lấy vùng — UI gọi nó, KHÔNG gọi thẳng `detect_windows`.
 - **`SLOTS_PER_PTB` chỉ là mặc định** — số ô thật = `len(windows)`.
+- **Đổi ảnh của ô phải qua `Slot.set_photo(path)`** (xóa bản làm nét của ảnh cũ). Vẽ/xuất
+  dùng `Slot.source_path()` (bản làm nét nếu bật), KHÔNG đọc thẳng `slot.path` để vẽ.
+- **`enhance.py`** không import `models`/`ui`; engine là exe ngoài ở `tools/realesrgan/`
+  (ngoài git). Cache `cache/enhanced/` đặt tên theo hash(đường dẫn + mtime + size + mức).
 - **Đổi interface `Shape`** ảnh hưởng compose + canvas + meta → giữ ổn định, thêm chứ đừng phá.
 
 ## A4 3x3 Photo Sheet Data

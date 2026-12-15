@@ -3,7 +3,7 @@ import math
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QSlider, QToolButton, QFileDialog, QComboBox, QDoubleSpinBox, QFrame,
-    QSpinBox,
+    QSpinBox, QScrollArea,
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QShortcut, QKeySequence
@@ -13,6 +13,7 @@ from models import PtbItem, last_photo_dir, remember_photo_dir
 from ui.helpers import btn_style, combo_style, info_button, show_shortcuts_dialog
 from ui.strip_canvas import StripCanvas
 from ui.region_edit import _SHAPE_ITEMS
+from ui.enhance_panel import EnhancePanel
 
 
 _SLIDER_QSS = (
@@ -123,18 +124,25 @@ class StripEditor(QWidget):
 
         # ── per-slot photo controls: thanh bên phải (photo mode) ──────────────
         self.photo_bar = QFrame()
-        self.photo_bar.setFixedWidth(_PANEL_W)
         self.photo_bar.setObjectName("photoPanel")
         self.photo_bar.setStyleSheet(
             "#photoPanel { background:#262626; border:1px solid #3a3a3a; border-radius:6px; }"
             "#photoPanel QLabel { color:#ddd; background:transparent; font-size:15px; }"
             "#photoPanel QPushButton { font-size:15px; min-height:28px; }"
             "#photoPanel QSpinBox, #photoPanel QDoubleSpinBox { font-size:15px; min-height:26px; }"
+            "#photoPanel QCheckBox { font-size:15px; color:#ddd; }"
         )
         pv = QVBoxLayout(self.photo_bar)
         pv.setContentsMargins(16, 14, 16, 14)
         pv.setSpacing(10)
-        body.addWidget(self.photo_bar)
+        # cuộn dọc khi màn hình thấp (thanh có nhiều mục)
+        self.photo_scroll = QScrollArea()
+        self.photo_scroll.setWidget(self.photo_bar)
+        self.photo_scroll.setWidgetResizable(True)
+        self.photo_scroll.setFixedWidth(_PANEL_W + 18)   # + thanh cuộn dọc
+        self.photo_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.photo_scroll.setStyleSheet("QScrollArea { border:none; background:transparent; }")
+        body.addWidget(self.photo_scroll)
 
         self.lbl_slot = QLabel("Chưa chọn ô")
         self.lbl_slot.setStyleSheet("color:#fff; font-weight:bold; font-size:18px;")
@@ -204,6 +212,11 @@ class StripEditor(QWidget):
         self.btn_adjust_all.setStyleSheet(btn_style(ACCENT))
         pv.addWidget(self.btn_adjust_all)
 
+        # Làm nét AI (Real-ESRGAN local)
+        pv.addWidget(_section("Làm nét (AI)"))
+        self.enhance_panel = EnhancePanel(self.canvas)
+        pv.addWidget(self.enhance_panel)
+
         # Ảnh
         pv.addWidget(_section("Ảnh"))
         self.btn_replace = QPushButton("Đổi ảnh ô này")
@@ -271,7 +284,7 @@ class StripEditor(QWidget):
         if region and not self.allow_region_edit:
             region = False
         self.canvas.set_region_mode(region)
-        self.photo_bar.setVisible(not region)
+        self.photo_scroll.setVisible(not region)
         self.region_bar.setVisible(region and self.allow_region_edit)
         on = ("QPushButton { background:#0078d4; color:white; border:none;"
               "border-radius:5px; font-weight:bold; padding:4px 12px; }")
@@ -333,6 +346,7 @@ class StripEditor(QWidget):
     def load_item(self, item: PtbItem):
         self.canvas.load_item(item)
         self._on_slot_selected(-1)
+        self.enhance_panel.on_item_loaded()
 
     def clear(self):
         self.canvas.clear()
@@ -351,6 +365,7 @@ class StripEditor(QWidget):
             slider.setEnabled(has_photo)
             val.setEnabled(has_photo)
         self.btn_adjust_all.setEnabled(has_photo)
+        self.enhance_panel.on_slot_selected(idx)
         self.btn_del_region.setEnabled(idx >= 0 and item is not None)
         if idx < 0:
             self.lbl_slot.setText("Chưa chọn ô")
@@ -439,6 +454,7 @@ class StripEditor(QWidget):
         item.slots[idx].zoom = 2 ** (v / 200.0 * math.log2(ZOOM_MAX))
         self.canvas.clamp_slot(idx)
         self.canvas._render()
+        self.enhance_panel.refresh()      # hệ số phóng khi in phụ thuộc zoom
 
     @staticmethod
     def _norm_rotation(value: float) -> float:
@@ -457,6 +473,7 @@ class StripEditor(QWidget):
         self.rotation.blockSignals(False)
         self.canvas.clamp_slot(idx)
         self.canvas._render()
+        self.enhance_panel.refresh()
 
     def _rotate_slot(self, delta: float):
         idx = self.canvas.selected
@@ -488,7 +505,7 @@ class StripEditor(QWidget):
             return
         remember_photo_dir(path)
         s = self.canvas.item.slots[idx]
-        s.path = path
+        s.set_photo(path)
         s.reset_transform()
         self.canvas.reload_slot_image(idx)
         self._on_slot_selected(idx)

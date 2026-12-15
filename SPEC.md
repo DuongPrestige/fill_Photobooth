@@ -396,6 +396,38 @@ free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
   đang ở ô số thì Q/E không xoay. Bỏ qua khi đang ở chế độ Sửa vùng.
 - Thanh bên phải: `_PANEL_W = 360`, chữ 15px (QSS `#photoPanel`).
 
+## Làm nét ảnh bằng AI (Real-ESRGAN local)
+
+- **Engine**: `tools/realesrgan/realesrgan-ncnn-vulkan.exe` + model `realesrgan-x4plus` (ngoài git,
+  cạnh exe — cách cài ở AGENTS.md). Chạy GPU qua Vulkan; ncnn tự ưu tiên card rời. Thiếu engine →
+  nút tắt + hướng dẫn trong panel.
+- **Data**: `Slot.enhanced_path` (file cache), `enhance_level` ("light"/"strong"), `use_enhanced`.
+  `Slot.source_path()` = bản làm nét nếu bật → `models._slot_dicts` (xuất) và `StripCanvas`
+  (preview) đều đọc qua đây. `set_photo()` xóa bản làm nét; `copy_from()` giữ (đổi khung).
+  Zoom/pan/xoay tính theo pixel ô, không theo pixel ảnh → đổi sang bản nét không lệch khung hình.
+- **Một ảnh** (`enhance.py`): `prepare_input` đọc bằng QImageReader (tự xoay EXIF, engine không đọc
+  EXIF), thu nhỏ cạnh dài ≤ `INPUT_MAX_SIDE` (1024) → engine ×4 (in "xx.xx%" ra stderr) →
+  `finalize_output`: mức **Nhẹ** trộn 50% ảnh AI với ảnh phóng to thường (gói chính thức không có
+  model nhẹ), giới hạn `OUTPUT_MAX_SIDE` (4096), lưu JPG 95 vào `cache/enhanced/`, `prune_cache` ≤ 2 GB.
+- **Hệ số phóng khi in**: `enhance.upsample_factor` = cùng công thức cover-fit với `draw_slots`
+  × zoom. ≤1.05 đủ nét (xanh), ≤1.6 nên làm nét (vàng), >1.6 rất nên (đỏ). Hiện ở panel, cập nhật
+  khi đổi ô/zoom/xoay.
+- **Hàng đợi** (`ui/enhance_runner.EnhanceQueue`): chạy lần lượt bằng `QProcess` (không đơ UI),
+  bỏ trùng ô đang chờ, cache hit xong ngay (đồng bộ), tín hiệu `jobStarted/progress/slotDone/
+  slotFailed/allDone`, `cancel()` kill tiến trình. Lỗi Vulkan → thông báo "Máy không hỗ trợ GPU".
+- **Panel** (`ui/enhance_panel.EnhancePanel`, mục "LÀM NÉT (AI)" của thanh bên phải): trạng thái,
+  mức Nhẹ/Mạnh, "Làm nét ô này", "Làm nét cả trang" (chỉ ô hệ số > 1.05; nếu mọi ô đã đủ nét
+  thì hỏi có làm hết không), thanh tiến trình "Ảnh i/n · %" + Hủy, "Dùng bản làm nét",
+  "⇆ So sánh gốc / làm nét", "Xóa cache làm nét". Thanh tiến trình phải hiện TRƯỚC `queue.start`
+  (cache hit gọi allDone ngay).
+- **Canvas**: ô đang chờ/chạy có lớp phủ "✨ Đang làm nét xx%" (`set_busy/mark_busy/clear_busy`).
+  **So sánh** (`set_compare`, tín hiệu `compareChanged`): `_render` vẽ `_compose_view` 2 lần vào
+  2 nửa — trái ảnh gốc (`_orig_imgs`), phải ảnh đang dùng; nhãn "ẢNH GỐC"/"LÀM NÉT AI". Dùng cả khi
+  xem cả tờ lẫn phóng to ô. `_widget_to_frame` dời click nửa trái sang nửa phải → kéo/zoom ở bên
+  nào cũng chỉnh cùng ô. Esc: thoát phóng to trước, rồi thoát so sánh.
+- **Tốc độ đo được** (GTX 1650 4GB): ảnh 700px ≈ 8 s, 1000px ≈ 18 s (gồm ~3 s nạp model);
+  RTX 3050 ước nhanh 2–3 lần.
+
 ## Preview Performance
 
 Interactive previews are intentionally lower resolution than export output.

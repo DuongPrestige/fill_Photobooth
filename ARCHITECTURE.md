@@ -12,6 +12,7 @@ frame_utils.py          Pure logic ảnh, KHÔNG import bất kỳ thứ gì t�
 shapes.py               Pure logic hình vùng fill, KHÔNG import local (chỉ PyQt6 + math)
 constants.py            Hằng số + đường dẫn, không import local nào
 models.py               Data model + cache + meta store — import constants, frame_utils, shapes
+enhance.py              Làm nét AI (logic thuần: engine/lệnh/cache/ảnh vào-ra) — import constants, KHÔNG import ui
 ui/                     Toàn bộ GUI — import models, constants, frame_utils, shapes
 main.py                 Entry point — import constants, ui.main_window
 ```
@@ -25,6 +26,10 @@ shapes.py               Shape → _BBoxShape → RectShape/EllipseShape; StarSha
 models.py               Slot, PtbItem, render_item(), cached_frame(), meta store + resolve_regions()
                         LAYOUTS, get_layout(), set_layout(), guess_layout()
 frame_utils.py          detect_windows(), cover_fit(), compose_strip(), load_image(), load_image_bounded(), forget_cache()
+                        adjust_photo(), draw_slots()
+enhance.py              engine_path()/available(), build_command(), parse_progress(), image_size(),
+                        upsample_factor(), cache_path()/cached()/prune_cache()/clear_cache(),
+                        prepare_input(), finalize_output()  ← Real-ESRGAN ncnn-vulkan (tools/realesrgan/)
 
 ui/
   __init__.py
@@ -36,6 +41,9 @@ ui/
   frame_gallery.py      FrameThumb, FrameGallery (reload(), refresh_layout_tags(), chip filter)
   strip_canvas.py       StripCanvas  ← canvas ghép ảnh; mix ViewportZoomMixin + RegionEditMixin
   strip_editor.py       StripEditor   ← dùng chung; toggle "Sửa ảnh/Sửa vùng" + nút ℹ phím tắt
+                        + thanh công cụ ảnh bên phải (cuộn được)
+  enhance_runner.py     EnhanceQueue  ← hàng đợi làm nét AI chạy nền (QProcess), tín hiệu tiến trình, hủy
+  enhance_panel.py      EnhancePanel  ← mục "LÀM NÉT (AI)" trên thanh bên phải (trạng thái, nút, tiến trình, so sánh)
   single_mode.py        SingleMode    ← ghép 1 PTB (+ nút Xóa khung)
   batch_mode.py         BatchMode, PhotoDelegate, PhotoGrid, OverviewTile, OverviewHolder (+ Xóa PTB)
   frame_manager.py      FrameManager + RegionEditorCanvas ← CRUD khung; mix ViewportZoomMixin + RegionEditMixin
@@ -54,13 +62,16 @@ constants ───────────────────────�
 frame_utils ────────────────────────────────────────── (no local imports)
 shapes ─────────────────────────────────────────────── (no local imports)
 models          ← constants, frame_utils, shapes
+enhance         ← constants                              (logic thuần, chỉ PyQt6.QtGui để đọc/ghi ảnh)
 ui/helpers      ← (chỉ PyQt6)
 ui/region_edit   ← shapes (controller thuần; KHÔNG import models)
 ui/viewport_zoom ← (chỉ PyQt6; controller thuần, KHÔNG import models)
 ui/pdf_export    ← constants, models                    (xuất PDF A4)
 ui/frame_gallery ← constants, models, ui.helpers       ← models (cho layout filter)
 ui/strip_canvas  ← constants, models, frame_utils, ui.region_edit, ui.viewport_zoom
-ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas
+ui/enhance_runner ← enhance, models
+ui/enhance_panel ← constants, enhance, ui.helpers, ui.enhance_runner
+ui/strip_editor  ← constants, models, ui.helpers, ui.strip_canvas, ui.enhance_panel
 ui/single_mode   ← constants, models, ui.helpers, ui.frame_gallery, ui.strip_editor
 ui/batch_mode    ← constants, models, shapes, ui.helpers, ui.frame_gallery, ui.strip_editor, ui.pdf_export
 ui/frame_manager ← constants, models, frame_utils, shapes, ui.helpers, ui.frame_gallery, ui.region_edit, ui.viewport_zoom

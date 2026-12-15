@@ -10,6 +10,9 @@
 
 3 chế độ: **Ghép từng PTB** (SingleMode) · **Ghép nhiều PTB** (BatchMode) · **Quản lý khung** (FrameManager).
 
+Chỉnh ảnh trong ô: zoom/xoay/độ sáng/bão hòa + **làm nét AI chạy local** (Real-ESRGAN, GPU qua
+Vulkan) — làm nét từng ô hoặc cả trang, có tiến trình và so sánh gốc/làm nét chia đôi.
+
 ---
 
 ## 📚 Tài liệu (đọc theo nhu cầu)
@@ -49,6 +52,23 @@ build.bat
 python create_sample_frames.py
 ```
 
+### Cài engine làm nét AI (một lần, KHÔNG nằm trong git)
+
+Tải gói chính thức `realesrgan-ncnn-vulkan-20220424-windows.zip` từ
+<https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0>, chép vào
+`tools/realesrgan/` **cạnh `main.py` / cạnh file exe**:
+
+```
+tools/realesrgan/realesrgan-ncnn-vulkan.exe
+tools/realesrgan/vcomp140.dll
+tools/realesrgan/models/realesrgan-x4plus.bin
+tools/realesrgan/models/realesrgan-x4plus.param
+```
+
+Cần card đồ họa hỗ trợ Vulkan + driver mới (đã chạy tốt GTX 1650 / RTX 3050). Thiếu thư mục
+này app vẫn chạy, chỉ tắt chức năng làm nét. Ảnh đã làm nét lưu ở `cache/enhanced/` (≤ 2 GB).
+Khi phát hành exe: copy kèm thư mục `tools/` cạnh exe.
+
 Không có test suite hay linter. Mọi thay đổi phải `python main.py` để kiểm tra thủ công.
 
 > Lưu ý môi trường: git repo nằm ở thư mục này (`fill_Photobooth/`). Trên Windows, dùng
@@ -65,3 +85,5 @@ Pillow >= 9.0.0   # Chỉnh màu ảnh (frame_utils.adjust_photo) + create_sampl
 
 App chính (`main.py` + `ui/` + `models.py` + `frame_utils.py`) dùng **PyQt6**, và **Pillow** cho
 chỉnh độ bão hòa/độ sáng ảnh (`frame_utils.adjust_photo`, import lười bên trong hàm).
+Làm nét AI dùng chương trình ngoài **Real-ESRGAN ncnn-vulkan** (BSD-3, xem mục cài engine ở trên),
+gọi qua `QProcess` — không thêm thư viện Python.

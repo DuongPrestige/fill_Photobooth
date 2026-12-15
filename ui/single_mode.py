@@ -140,7 +140,7 @@ class SingleMode(QWidget):
             return
         remember_photo_dir(paths[0])
         for i, p in enumerate(paths[:n]):
-            self.item.slots[i].path = p
+            self.item.slots[i].set_photo(p)
             self.item.slots[i].reset_transform()
         self.editor.load_item(self.item)
         self._update_export_enabled()

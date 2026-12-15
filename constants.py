@@ -9,6 +9,12 @@ else:
 FRAMES_DIR = os.path.join(BASE, "frames")
 OUTPUT_DIR = os.path.join(BASE, "output")
 
+# ── Làm nét AI (Real-ESRGAN ncnn-vulkan, chạy local trên GPU) ─────────────────
+# Engine KHÔNG nhúng vào exe: đặt thư mục tools/realesrgan/ cạnh exe (xem AGENTS.md).
+ENHANCE_ENGINE_DIR = os.path.join(BASE, "tools", "realesrgan")
+ENHANCE_CACHE_DIR = os.path.join(BASE, "cache", "enhanced")
+ENHANCE_CACHE_MAX_BYTES = 2 * 1024 ** 3      # 2 GB, vượt thì xóa file cũ nhất
+
 SLOTS_PER_PTB = 4
 ACCENT = "#0078d4"
 GREEN = "#107c41"

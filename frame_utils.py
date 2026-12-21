@@ -7,7 +7,6 @@ windows; the frame (opaque borders/branding) is painted on top.
 
 Public API:
     detect_windows(path)                       -> list[(x0,y0,x1,y1)]  (top->bottom)
-    cover_fit(pw, ph, ww, wh)                  -> (scale, off_x, off_y)
     compose_strip(frame_img, windows, slots, fmt) -> QImage
     compose_canvas(size, windows, slots, fmt)  -> QImage
     compose_canvas_scaled(source_size, target_size, windows, slots, fmt) -> QImage
@@ -16,10 +15,17 @@ Public API:
     load_image_preview(path, max_dim)          -> bounded QImage for UI preview
     adjust_photo(img, brightness, saturation)  -> QImage (mỗi giá trị -100..100)
     draw_slots(painter, windows, slots)        -> vẽ ảnh vào các ô (dùng chung mọi đường render)
+    cover_base(pw, ph, ww, wh, rotation)       -> hệ số cover-fit (có tính góc xoay)
+    clamp_transform(pw, ph, ww, wh, zoom, dx, dy, rotation, zmin, zmax) -> (zoom, dx, dy)
+    image_header_size(path)                    -> (w, h) đã xoay EXIF, chỉ đọc header
+    set_print_dpi(img, dpi)                    -> ghi DPI vào QImage trước khi lưu file
+    read_json(path) / write_json_atomic(path, data) -> đọc/ghi JSON dùng chung
+    unique_path(path)                          -> tên file chưa tồn tại (chống ghi đè)
 """
 import os
 import sys
 import json
+import time
 import math
 from collections import OrderedDict
 
@@ -51,23 +57,108 @@ _mem_cache: dict = {}      # filename -> {"mtime":..., "windows":[...]}
 _cache_loaded = False
 
 
+def unique_path(path: str) -> str:
+    """Return `path` if free, else insert _1, _2, ... before the extension so
+    an existing file is never overwritten. e.g. a.png → a_1.png → a_2.png."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    i = 1
+    while True:
+        cand = f"{base}_{i}{ext}"
+        if not os.path.exists(cand):
+            return cand
+        i += 1
+
+
+# ──────────────────────────────────────────────
+# JSON helpers (dùng chung: cache dò khung, frames_meta, preset bố cục A4)
+# ──────────────────────────────────────────────
+class JsonCorrupt(ValueError):
+    """File JSON tồn tại nhưng nội dung hỏng (đã thử sao lưu sang .bak nếu được yêu cầu)."""
+
+
+class JsonUnreadable(OSError):
+    """File JSON tồn tại nhưng KHÔNG mở được (đang bị khóa / không có quyền đọc).
+    Nội dung có thể vẫn tốt → nơi gọi KHÔNG được ghi đè file này."""
+
+
+def read_json(path: str, default=None, backup_corrupt: bool = False):
+    """Đọc file JSON (UTF-8, chấp nhận BOM). Không có file → `default`.
+
+    - Không mở được (bị khóa, không có quyền): `backup_corrupt` → ném `JsonUnreadable`;
+      ngược lại trả `default`.
+    - Nội dung hỏng: `backup_corrupt` → đổi tên thành `<path>.bak` (tên chưa dùng, không đè
+      bản sao lưu cũ) rồi ném `JsonCorrupt`; ngược lại trả `default`.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return default
+    except OSError as e:
+        if backup_corrupt:
+            raise JsonUnreadable(f"Không mở được {os.path.basename(path)}: {e}") from e
+        return default
+    try:
+        # bytes → json tự nhận UTF-8 (có/không BOM) / UTF-16 / UTF-32 (vd file lưu bằng
+        # PowerShell 5.1); lỗi giải mã (ANSI, ghi dở giữa ký tự) là ValueError → coi như hỏng
+        return json.loads(raw)
+    except ValueError as e:
+        if not backup_corrupt:
+            return default
+        bak = unique_path(path + ".bak")
+        try:
+            os.replace(path, bak)
+            where = f"đã sao lưu sang {os.path.basename(bak)}"
+        except OSError:
+            where = "không sao lưu được"
+        raise JsonCorrupt(f"{os.path.basename(path)} bị hỏng ({where})") from e
+
+
+def write_json_atomic(path: str, data, indent: int | None = 2,
+                      ensure_ascii: bool = False):
+    """Ghi JSON an toàn: ghi file tạm rồi thay thế (không để lại file ghi dở).
+
+    Windows: thay thế thất bại khi chương trình khác đang mở file (diệt virus, đồng bộ đám
+    mây…) → thử lại vài lần, cuối cùng ghi thẳng như cách cũ. Ném OSError nếu vẫn không ghi
+    được — nơi gọi tự quyết định báo lỗi hay bỏ qua. Không để lại file .tmp."""
+    tmp = path + ".tmp"
+    text = json.dumps(data, ensure_ascii=ensure_ascii, indent=indent)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    break
+                time.sleep(0.05)
+        with open(path, "w", encoding="utf-8") as f:      # bị khóa xóa nhưng vẫn ghi được
+            f.write(text)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _load_cache():
     global _cache_loaded, _mem_cache
     if _cache_loaded:
         return
     _cache_loaded = True
-    try:
-        with open(_CACHE_FILE, "r", encoding="utf-8") as f:
-            _mem_cache = json.load(f)
-    except Exception:
-        _mem_cache = {}
+    data = read_json(_CACHE_FILE, {})
+    _mem_cache = data if isinstance(data, dict) else {}
 
 
 def _save_cache():
     try:
-        with open(_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(_mem_cache, f)
-    except Exception:
+        # giữ đúng định dạng cũ (file này nằm trong git)
+        write_json_atomic(_CACHE_FILE, _mem_cache, indent=None, ensure_ascii=True)
+    except OSError:
         pass
 
 
@@ -184,21 +275,40 @@ def _expand_window(win: list[int], W: int, H: int) -> list[int]:
 # ──────────────────────────────────────────────
 # Cover-fit transform
 # ──────────────────────────────────────────────
-def cover_fit(pw: int, ph: int, ww: float, wh: float) -> tuple[float, float, float]:
-    """
-    Compute the base 'cover' transform that fills a window (ww x wh) with a
-    photo (pw x ph), cropping overflow, centered.
-    Returns (scale, off_x, off_y) where off is the photo's top-left relative
-    to the window's top-left (window-local coords).
-    """
+def cover_base(pw: float, ph: float, ww: float, wh: float, rotation: float = 0.0) -> float:
+    """Hệ số phóng nhỏ nhất để ảnh pw×ph (đã xoay `rotation` độ) phủ kín ô ww×wh.
+    Công thức DUY NHẤT dùng cho vẽ (draw_slots), giới hạn kéo ảnh (clamp_transform)
+    và hệ số phóng khi in (models.slot_print_factor)."""
     if pw <= 0 or ph <= 0:
-        return 1.0, 0.0, 0.0
-    scale = max(ww / pw, wh / ph)
-    sw = pw * scale
-    sh = ph * scale
-    off_x = (ww - sw) / 2.0
-    off_y = (wh - sh) / 2.0
-    return scale, off_x, off_y
+        return 1.0
+    if rotation:
+        rad = math.radians(rotation)
+        c, s = abs(math.cos(rad)), abs(math.sin(rad))
+        return max((ww * c + wh * s) / pw, (ww * s + wh * c) / ph)
+    return max(ww / pw, wh / ph)
+
+
+def clamp_transform(pw: float, ph: float, ww: float, wh: float,
+                    zoom: float, dx: float, dy: float, rotation: float = 0.0,
+                    zoom_min: float = 1.0, zoom_max: float = 4.0,
+                    inset: float = 0.0) -> tuple[float, float, float]:
+    """Giữ zoom trong [zoom_min, zoom_max] và (dx, dy) trong giới hạn để ảnh luôn phủ
+    kín ô (không lộ nền). `inset` (px) thu hẹp giới hạn kéo — dùng khi kích thước ảnh
+    chỉ là ước lượng (vd đọc từ header) để chừa sai số."""
+    if pw <= 0 or ph <= 0:
+        return zoom, dx, dy
+    zoom = max(zoom_min, min(zoom_max, zoom))
+    scale = cover_base(pw, ph, ww, wh, rotation) * zoom
+    sw, sh = pw * scale, ph * scale
+    if rotation:
+        rad = math.radians(rotation)
+        c, s = abs(math.cos(rad)), abs(math.sin(rad))
+        bw, bh = sw * c + sh * s, sw * s + sh * c
+    else:
+        bw, bh = sw, sh
+    half_x = max(0.0, (bw - ww) / 2.0 - inset)
+    half_y = max(0.0, (bh - wh) / 2.0 - inset)
+    return zoom, max(-half_x, min(half_x, dx)), max(-half_y, min(half_y, dy))
 
 
 # ──────────────────────────────────────────────
@@ -220,26 +330,29 @@ def trim_transparent_padding(img: QImage,
     if not has_alpha:
         return img
 
+    box = _opaque_bbox(img, alpha_threshold)
+    if box is None:
+        return img
+    left, top, right, bottom = box          # right/bottom: loại trừ
     w, h = img.width(), img.height()
-    left, top, right, bottom = w, h, -1, -1
-    for y in range(h):
-        row_left, row_right = None, None
-        for x in range(w):
-            if img.pixelColor(x, y).alpha() > alpha_threshold:
-                if row_left is None:
-                    row_left = x
-                row_right = x
-        if row_left is not None:
-            left = min(left, row_left)
-            right = max(right, row_right)
-            top = min(top, y)
-            bottom = y
+    if left == 0 and top == 0 and right == w and bottom == h:
+        return img
+    return img.copy(QRect(left, top, right - left, bottom - top))
 
-    if right < left or bottom < top:
-        return img
-    if left == 0 and top == 0 and right == w - 1 and bottom == h - 1:
-        return img
-    return img.copy(QRect(left, top, right - left + 1, bottom - top + 1))
+
+def _opaque_bbox(img: QImage, alpha_threshold: int):
+    """Khung bao các điểm ảnh có alpha > ngưỡng: (left, top, right, bottom) với right/bottom
+    loại trừ, hoặc None nếu ảnh trong suốt hoàn toàn. Chạy trong C (Pillow) — vòng lặp
+    pixelColor() từng điểm cũ mất cả chục giây với ảnh PNG lớn."""
+    from PIL import Image
+    alpha = img.convertToFormat(QImage.Format.Format_Alpha8)
+    ptr = alpha.constBits()
+    ptr.setsize(alpha.sizeInBytes())
+    mask = Image.frombuffer("L", (alpha.width(), alpha.height()), bytes(ptr),
+                            "raw", "L", alpha.bytesPerLine(), 1)
+    th = max(0, min(255, int(alpha_threshold)))
+    mask = mask.point([0] * (th + 1) + [255] * (255 - th))
+    return mask.getbbox()
 
 
 def _image_bytes(img: QImage) -> int:
@@ -321,11 +434,50 @@ def load_image_preview(path: str, max_dim: int = 1800) -> QImage | None:
     return load_image_bounded(path, max_dim)
 
 
+_header_cache: dict[tuple[str, float], tuple[int, int] | None] = {}
+
+
+def image_header_size(path: str) -> tuple[int, int] | None:
+    """Kích thước ảnh đã xoay theo EXIF, chỉ đọc header (không giải mã cả ảnh).
+    Có cache theo (đường dẫn, mtime) vì được gọi mỗi lần tính kích thước giải mã."""
+    try:
+        key = (os.path.abspath(path), os.path.getmtime(path))
+    except OSError:
+        return None
+    if key in _header_cache:
+        return _header_cache[key]
+    rdr = QImageReader(path)
+    rdr.setAutoTransform(True)
+    sz = rdr.size()
+    res = None
+    if sz.isValid():
+        w, h = sz.width(), sz.height()
+        if rdr.transformation().value & 0x4:          # TransformationRotate90 → đổi cạnh
+            w, h = h, w
+        res = (w, h)
+    if len(_header_cache) > 4096:
+        _header_cache.clear()
+    _header_cache[key] = res
+    return res
+
+
+def set_print_dpi(img: QImage, dpi: float) -> QImage:
+    """Ghi độ phân giải in vào ảnh (PNG pHYs / JPG JFIF) để phần mềm in đọc đúng cỡ.
+    QImage mặc định 96 DPI → ảnh A4 300 DPI sẽ bị hiểu là to gấp ~3 lần."""
+    if img is not None and not img.isNull():
+        dpm = int(round(dpi / 0.0254))
+        img.setDotsPerMeterX(dpm)
+        img.setDotsPerMeterY(dpm)
+    return img
+
+
 # ──────────────────────────────────────────────
 # Photo colour adjustments (brightness + saturation)
 # ──────────────────────────────────────────────
 _ADJUST_CACHE_MAX = 24
+_ADJUST_CACHE_MAX_BYTES = 200 * 1024 * 1024     # ảnh xuất A4 lớn → giới hạn theo dung lượng
 _adjust_cache: OrderedDict[tuple[int, int, int], QImage] = OrderedDict()
+_adjust_cache_bytes = 0
 
 
 def _brightness_lut(value: int) -> list[int]:
@@ -371,9 +523,13 @@ def adjust_photo(img: QImage, brightness: float = 0.0,
     data = pil.tobytes("raw", "RGBA")
     res = QImage(data, pil.width, pil.height, pil.width * 4,
                  QImage.Format.Format_RGBA8888).copy()
+    global _adjust_cache_bytes
     _adjust_cache[key] = res
-    while len(_adjust_cache) > _ADJUST_CACHE_MAX:
-        _adjust_cache.popitem(last=False)
+    _adjust_cache_bytes += _image_bytes(res)
+    while _adjust_cache and (len(_adjust_cache) > _ADJUST_CACHE_MAX
+                             or _adjust_cache_bytes > _ADJUST_CACHE_MAX_BYTES):
+        _, old = _adjust_cache.popitem(last=False)
+        _adjust_cache_bytes -= _image_bytes(old)
     return res
 
 
@@ -397,14 +553,7 @@ def draw_slots(painter: QPainter, windows: list, slots: list):
         pw, ph = photo.width(), photo.height()
 
         rotation = slot.get("rotation", 0.0)
-        if rotation:
-            rad = math.radians(rotation)
-            c = abs(math.cos(rad))
-            s = abs(math.sin(rad))
-            base_scale = max((ww * c + wh * s) / pw, (ww * s + wh * c) / ph)
-        else:
-            base_scale, base_ox, base_oy = cover_fit(pw, ph, ww, wh)
-        scale = base_scale * slot.get("zoom", 1.0)
+        scale = cover_base(pw, ph, ww, wh, rotation) * slot.get("zoom", 1.0)
         sw = pw * scale
         sh = ph * scale
 

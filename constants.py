@@ -11,7 +11,7 @@ OUTPUT_DIR = os.path.join(BASE, "output")
 
 # ── Phiên bản + cập nhật (GitHub Releases) ───────────────────────────────────
 # Tăng APP_VERSION trước mỗi lần phát hành; tag release trên GitHub = "v" + APP_VERSION.
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 UPDATE_REPO = "DuongPrestige/fill_Photobooth"   # repo phải công khai để máy khác đọc được
 APP_EXE_NAME = "PhotoboothComposer.exe"         # tên exe cố định trong gói phát hành
 
@@ -56,7 +56,9 @@ PDF_LAYOUT = {
     "2×3": {"mode": "grid",  "cell_mm": (95.0, 116.0)},   # ~tỷ lệ 1.2214
 }
 
-# ── A4 3x3 photo sheet (Ghép ảnh bo góc; ảnh góc vuông) ────────────────
+# ── A4 photo sheet (Ghép ảnh bo góc; ảnh góc vuông) ──────────────────────────
+# Các số A4_PHOTO_* là bố cục "3×3 chuẩn" (preset có sẵn trong sheet_layout.py).
+# Bố cục khác (sát nhau, 1 ảnh full, preset người dùng) do sheet_layout quản lý.
 A4_PHOTO_DPI = PDF_DPI
 A4_PHOTO_W_MM = 58.6
 A4_PHOTO_H_MM = 88.6
@@ -66,4 +68,18 @@ A4_PHOTO_MARGIN_X_MM = 12.3
 A4_PHOTO_MARGIN_Y_MM = 10.3
 A4_PHOTO_COLS = 3
 A4_PHOTO_ROWS = 3
-A4_PHOTO_SLOTS = A4_PHOTO_COLS * A4_PHOTO_ROWS
+# Lề an toàn khi in (máy in thường không in sát mép) — dùng cho cảnh báo + preset "1 ảnh full".
+A4_SAFE_MARGIN_MM = PDF_PAGE_MARGIN_MM
+# Preset bố cục của người dùng: chỉ nằm trên máy này (KHÔNG đóng gói, updater không đụng tới).
+A4_PRESETS_FILE = os.path.join(BASE, "a4_presets.json")
+# Giới hạn cạnh dài khi giải mã ảnh nguồn để xuất A4 (ảnh full trang cần ~3500–5000 px).
+A4_DECODE_HARD_MAX = 5000
+
+# ── Ảnh đầu vào (hộp thoại chọn file, kéo thả, dán) ──────────────────────────
+IMAGE_EXTS = (".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".webp", ".tif", ".tiff")
+IMAGE_FILE_FILTER = "Ảnh (" + " ".join("*" + e for e in IMAGE_EXTS) + ")"
+# Ảnh định dạng KHÔNG hỗ trợ — gặp trong thư mục thả vào thì báo "bỏ qua" (vd HEIC của iPhone)
+UNSUPPORTED_PHOTO_EXTS = (".heic", ".heif", ".avif", ".gif", ".dng", ".cr2", ".cr3", ".nef",
+                          ".arw", ".raf", ".orf", ".rw2")
+# Ảnh dán từ clipboard (không có file gốc) được lưu PNG vào đây để ô ảnh trỏ tới.
+PASTE_DIR = os.path.join(BASE, "cache", "pasted")

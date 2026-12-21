@@ -1,9 +1,10 @@
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QStackedWidget,
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QStackedWidget, QMessageBox,
 )
 from PyQt6.QtCore import Qt, QTimer
 
 from constants import APP_VERSION, GREEN
+from models import take_meta_error
 from ui.helpers import btn_style
 from ui.update_dialog import CheckThread, UpdateDialog
 from ui.single_mode import SingleMode
@@ -68,13 +69,25 @@ class MainWindow(QMainWindow):
         # layout tag change only needs a lightweight filter refresh (no disk reload)
         self.frame_manager.layoutChanged.connect(self._refresh_layout_filters)
 
-        self._set_mode(0)
+        # mở app vào thẳng "Ghép ảnh bo góc" (nút chế độ i ↔ trang i của self.pages)
+        self._set_mode(self.pages.indexOf(self.a4_photo_mode))
+        QTimer.singleShot(0, self._warn_meta_error)
 
         # tự kiểm tra bản mới (im lặng, luồng nền) sau khi cửa sổ đã hiện
         self._update_info = None
         self._startup_check = CheckThread(self)
         self._startup_check.found.connect(self._on_startup_check)
         QTimer.singleShot(3000, self._startup_check.start)
+
+    def _warn_meta_error(self):
+        """frames_meta.json (tên hiển thị + vùng ảnh tự vẽ của khung) hỏng / bị khóa → báo 1 lần."""
+        err = take_meta_error()
+        if err:
+            QMessageBox.warning(
+                self, "File thông tin khung bị lỗi",
+                "Không đọc được frames_meta.json (tên hiển thị và vùng ảnh tự vẽ của khung) — "
+                "tạm dùng thông tin trống; khung vẫn dùng được với vùng ảnh tự nhận.\n\n"
+                f"{err}")
 
     # ── cập nhật ─────────────────────────────────────────────────────────────
     def _on_startup_check(self, info):

@@ -1,17 +1,17 @@
 import os
 import re
-import json
 import math
+import time
 
-from PyQt6.QtGui import QImage, QPixmap, QIcon
+from PyQt6.QtGui import QImage
 from PyQt6.QtCore import Qt
 
 import frame_utils as fu
 import shapes as sh
+import sheet_layout as sl
 from constants import (
-    BASE, A4_W_MM, A4_H_MM, A4_PHOTO_DPI, A4_PHOTO_W_MM, A4_PHOTO_H_MM,
-    A4_PHOTO_GAP_X_MM, A4_PHOTO_GAP_Y_MM, A4_PHOTO_MARGIN_X_MM,
-    A4_PHOTO_MARGIN_Y_MM, A4_PHOTO_COLS, A4_PHOTO_ROWS, A4_PHOTO_SLOTS,
+    BASE, A4_PHOTO_DPI, A4_DECODE_HARD_MAX, IMAGE_EXTS, UNSUPPORTED_PHOTO_EXTS, PASTE_DIR,
+    ZOOM_MIN, ZOOM_MAX,
 )
 
 # ── Frame image cache (in-memory, keyed by path) ─────────────────────────────
@@ -27,25 +27,40 @@ _frame_cache: dict[str, QImage] = {}
 _META_FILE = os.path.join(BASE, "frames_meta.json")
 _meta: dict = {}
 _meta_loaded = False
+_meta_error: str | None = None
 
 
 def load_meta():
-    global _meta, _meta_loaded
+    """Đọc frames_meta.json 1 lần. File hỏng → sao lưu .bak + báo (take_meta_error);
+    file đang bị khóa → dùng tạm rỗng, KHÔNG ghi đè (lần sau đọc lại)."""
+    global _meta, _meta_loaded, _meta_error
     if _meta_loaded:
         return
-    _meta_loaded = True
     try:
-        with open(_META_FILE, "r", encoding="utf-8") as f:
-            _meta = json.load(f)
-    except Exception:
-        _meta = {}
+        data = fu.read_json(_META_FILE, {}, backup_corrupt=True)
+        _meta_loaded = True
+        _meta_error = None          # lần trước bị khóa, giờ đọc được → không còn gì để báo
+    except fu.JsonCorrupt as e:
+        data, _meta_error, _meta_loaded = {}, str(e), True
+    except fu.JsonUnreadable as e:
+        data, _meta_error = {}, str(e)
+    _meta = data if isinstance(data, dict) else {}
+
+
+def take_meta_error() -> str | None:
+    """Lỗi đọc frames_meta.json (trả 1 lần) để UI báo cho người dùng."""
+    global _meta_error
+    load_meta()
+    err, _meta_error = _meta_error, None
+    return err
 
 
 def _save_meta():
+    if not _meta_loaded:
+        return              # chưa đọc được file (đang bị khóa) → không ghi đè dữ liệu cũ
     try:
-        with open(_META_FILE, "w", encoding="utf-8") as f:
-            json.dump(_meta, f, ensure_ascii=False, indent=2)
-    except Exception:
+        fu.write_json_atomic(_META_FILE, _meta)
+    except OSError:
         pass
 
 
@@ -189,10 +204,11 @@ def delete_frame(path: str):
 # ── Last photo directory preference ──────────────────────────────────────────
 _last_photo_dir = os.path.expanduser("~")
 
-# A4 slots are about 692x1046 px at 300 DPI. Decoding huge source cards to a
-# bounded size keeps RAM stable while preserving enough detail for print.
-_A4_PHOTO_DECODE_SCALE = 2.0
-_A4_PHOTO_DECODE_MAX_DIM = 3000
+# Ảnh nguồn của tờ A4 được giải mã VỪA ĐỦ cho ô (không giải mã nguyên ảnh 24 MP):
+# cạnh dài = cạnh dài ảnh khi vẽ trong ô × _A4_DECODE_OVERSAMPLE, không vượt ảnh gốc
+# và A4_DECODE_HARD_MAX (ảnh full trang cần tới ~5000 px mới đủ 300 DPI).
+_A4_DECODE_OVERSAMPLE = 1.5
+_A4_DECODE_FALLBACK_SCALE = 2.0      # khi không đọc được header ảnh
 
 
 def last_photo_dir() -> str:
@@ -247,11 +263,16 @@ class Slot:
         """Ảnh dùng để vẽ/xuất: bản làm nét nếu đang bật, ngược lại ảnh gốc."""
         return self.enhanced_path if self.is_enhanced() else self.path
 
-    def reset_transform(self):
+    def reset_geometry(self):
+        """Khung cắt về mặc định (zoom, vị trí, góc xoay) — giữ độ sáng / bão hòa."""
         self.zoom = 1.0
         self.dx = 0.0
         self.dy = 0.0
         self.rotation = 0.0
+
+    def reset_transform(self):
+        """Reset ô: khung cắt + màu sắc."""
+        self.reset_geometry()
         self.brightness = 0.0
         self.saturation = 0.0
 
@@ -281,37 +302,17 @@ class Slot:
         }
 
 
-def _mm_to_px(v: float, dpi: int = A4_PHOTO_DPI) -> int:
-    return int(round(v / 25.4 * dpi))
-
-
-def a4_photo_canvas_size() -> tuple[int, int]:
-    return _mm_to_px(A4_W_MM), _mm_to_px(A4_H_MM)
-
-
-def a4_photo_windows() -> list:
-    x0 = _mm_to_px(A4_PHOTO_MARGIN_X_MM)
-    y0 = _mm_to_px(A4_PHOTO_MARGIN_Y_MM)
-    w = _mm_to_px(A4_PHOTO_W_MM)
-    h = _mm_to_px(A4_PHOTO_H_MM)
-    gap_x = _mm_to_px(A4_PHOTO_GAP_X_MM)
-    gap_y = _mm_to_px(A4_PHOTO_GAP_Y_MM)
-    wins = []
-    for r in range(A4_PHOTO_ROWS):
-        for c in range(A4_PHOTO_COLS):
-            x = x0 + c * (w + gap_x)
-            y = y0 + r * (h + gap_y)
-            wins.append(sh.RectShape(x, y, x + w, y + h))
-    return wins
-
-
 class PtbItem:
+    """Một PTB (khung PNG + ô) hoặc một tờ A4 không khung (`frame_path=None`,
+    `canvas_size` px, `sheet_spec` = bố cục sheet_layout.SheetSpec của riêng tờ đó)."""
+
     def __init__(self, frame_path: str | None, windows: list, n_slots: int,
-                 canvas_size: tuple[int, int] | None = None):
+                 canvas_size: tuple[int, int] | None = None, sheet_spec=None):
         self.frame_path = frame_path
         self.windows = windows
         self.slots = [Slot() for _ in range(n_slots)]
         self.canvas_size = canvas_size
+        self.sheet_spec = sheet_spec
 
     def filled(self) -> int:
         return sum(1 for s in self.slots if s.path)
@@ -319,13 +320,73 @@ class PtbItem:
     def is_partial(self) -> bool:
         return self.filled() < len(self.slots)
 
+    def swap_slots(self, a: int, b: int):
+        """Đổi chỗ 2 ô (đổi nguyên object Slot: ảnh mang theo khung cắt, màu, bản làm nét;
+        hàng đợi làm nét AI bám theo object nên vẫn đúng)."""
+        self.slots[a], self.slots[b] = self.slots[b], self.slots[a]
 
-def _slot_decode_max_dim(item: PtbItem, idx: int, render_scale: float = 1.0) -> int:
+
+def _is_frameless(item: PtbItem) -> bool:
+    return bool(item.canvas_size) and not item.frame_path
+
+
+_NO_ALPHA_EXTS = (".jpg", ".jpeg", ".jfif", ".bmp")
+_TRIM_PROBE_DIM = 400
+
+
+def photo_content_size(src: str) -> tuple[int, int, float, float] | None:
+    """(pw, ph, tw, th): kích thước file ảnh (header, đã xoay EXIF) và kích thước phần ảnh
+    THẬT SỰ được vẽ (sau khi cắt viền trong suốt — frame_utils.trim_transparent_padding), cùng
+    đơn vị pixel gốc. JPG/BMP không có alpha → tw, th = pw, ph (chỉ đọc header). PNG/WebP/TIFF
+    → giải mã nhỏ (có cache) để biết tỉ lệ phần bị cắt; không bị cắt thì dùng đúng header."""
+    size = fu.image_header_size(src) if src else None
+    if not size:
+        return None
+    pw, ph = size
+    if os.path.splitext(src)[1].lower() in _NO_ALPHA_EXTS:
+        return pw, ph, float(pw), float(ph)
+    img = fu.load_image_bounded(src, _TRIM_PROBE_DIM)
+    if img is None:
+        return pw, ph, float(pw), float(ph)
+    k = max(pw, ph) / _TRIM_PROBE_DIM if max(pw, ph) > _TRIM_PROBE_DIM else 1.0
+    ew, eh = pw / k, ph / k                          # kích thước khi giải mã thử, chưa cắt
+    if abs(img.width() - ew) <= 1.0 and abs(img.height() - eh) <= 1.0:
+        return pw, ph, float(pw), float(ph)          # không có viền trong suốt
+    return pw, ph, min(pw, img.width() * k), min(ph, img.height() * k)
+
+
+def slot_decode_dim(item: PtbItem, idx: int, render_scale: float = 1.0) -> int:
+    """Cạnh dài (px) cần giải mã ảnh ô idx để vẽ ở tỉ lệ render_scale mà không bị mờ."""
     x0, y0, x1, y1 = item.windows[idx].bounds()
+    ww, wh = x1 - x0, y1 - y0
     slot = item.slots[idx]
-    max_side = max(x1 - x0, y1 - y0) * max(0.01, render_scale)
-    max_side *= max(1.0, slot.zoom) * _A4_PHOTO_DECODE_SCALE
-    return max(256, min(_A4_PHOTO_DECODE_MAX_DIM, int(math.ceil(max_side))))
+    rs = max(0.01, render_scale)
+    size = photo_content_size(slot.source_path())
+    if size:
+        pw, ph, tw, th = size
+        # phần ảnh thật (tw×th) được phủ kín ô; giải mã cả file nên nhân theo cạnh dài FILE
+        drawn = fu.cover_base(tw, th, ww, wh, slot.rotation) * max(1.0, slot.zoom) * max(pw, ph)
+        need = drawn * rs * _A4_DECODE_OVERSAMPLE
+        cap = min(max(pw, ph), A4_DECODE_HARD_MAX)
+    else:
+        need = max(ww, wh) * rs * max(1.0, slot.zoom) * _A4_DECODE_FALLBACK_SCALE
+        cap = A4_DECODE_HARD_MAX
+    return max(256, min(cap, int(math.ceil(need))))
+
+
+def slot_print_factor(item: PtbItem, idx: int) -> float | None:
+    """Số lần ảnh GỐC của ô idx bị phóng khi in (> 1 = thiếu điểm ảnh → mờ).
+    Tờ A4 tính cả giới hạn giải mã A4_DECODE_HARD_MAX. None nếu không đọc được ảnh."""
+    s = item.slots[idx]
+    size = photo_content_size(s.path)
+    if not size:
+        return None
+    pw, ph, tw, th = size
+    if _is_frameless(item):
+        k = min(1.0, A4_DECODE_HARD_MAX / max(pw, ph))
+        tw, th = tw * k, th * k
+    x0, y0, x1, y1 = item.windows[idx].bounds()
+    return fu.cover_base(tw, th, x1 - x0, y1 - y0, s.rotation) * max(1.0, s.zoom)
 
 
 def _slot_dicts(item: PtbItem, bounded: bool = False,
@@ -335,9 +396,7 @@ def _slot_dicts(item: PtbItem, bounded: bool = False,
         src = s.source_path()
         if src:
             if bounded:
-                img = fu.load_image_bounded(
-                    src, _slot_decode_max_dim(item, i, render_scale)
-                )
+                img = fu.load_image_bounded(src, slot_decode_dim(item, i, render_scale))
             else:
                 img = fu.load_image(src)
             slot_dicts.append(s.render_dict(img))
@@ -356,12 +415,256 @@ def render_item(item: PtbItem, fmt: str = "PNG") -> QImage | None:
         return fu.compose_strip(frame, item.windows, slot_dicts, fmt)
     if item.canvas_size:
         slot_dicts = _slot_dicts(item, bounded=True)
-        return fu.compose_canvas(item.canvas_size, item.windows, slot_dicts, fmt)
+        img = fu.compose_canvas(item.canvas_size, item.windows, slot_dicts, fmt)
+        return fu.set_print_dpi(img, A4_PHOTO_DPI)
     return None
 
 
-def new_a4_photo_item() -> PtbItem:
-    return PtbItem(None, a4_photo_windows(), A4_PHOTO_SLOTS, a4_photo_canvas_size())
+# ── Tờ A4 (Ghép ảnh bo góc): tạo / đặt ảnh / đổi bố cục ─────────────────────
+def new_a4_photo_item(spec=None) -> PtbItem:
+    """Tờ A4 trắng theo bố cục `spec` (mặc định "3×3 chuẩn")."""
+    spec = spec or sl.DEFAULT_SPEC
+    return PtbItem(None, sl.spec_windows(spec), spec.n_slots, sl.page_size_px(),
+                   sheet_spec=spec)
+
+
+def item_spec(item: PtbItem):
+    """Bố cục của tờ (tờ cũ chưa có sheet_spec → 3×3 chuẩn)."""
+    return item.sheet_spec or sl.DEFAULT_SPEC
+
+
+def assign_paths(item: PtbItem, paths, start: int = 0, replace_start: bool = False,
+                 only_empty: bool = True, keep_color: bool = True):
+    """Đặt ảnh vào các ô của item, bắt đầu từ ô `start` rồi các ô kế tiếp (vòng lại đầu).
+
+    only_empty  : chỉ điền ô trống (ô `start` vẫn được thay nếu replace_start).
+    keep_color  : thay ảnh giữ độ sáng/bão hòa, chỉ đặt lại khung cắt + góc xoay.
+    Trả (danh sách ô đã đặt, danh sách ảnh còn dư).
+    """
+    paths = list(paths)
+    used: list[int] = []
+    n = len(item.slots)
+    if n == 0 or not paths:
+        return used, paths
+    start = max(0, min(n - 1, start))
+    for i in list(range(start, n)) + list(range(0, start)):
+        if not paths:
+            break
+        s = item.slots[i]
+        if only_empty and s.path and not (replace_start and i == start):
+            continue
+        s.set_photo(paths.pop(0))
+        if keep_color:
+            s.reset_geometry()
+        else:
+            s.reset_transform()
+        used.append(i)
+    return used, paths
+
+
+def _photo_size_for_clamp(slot: Slot) -> tuple[float, float] | None:
+    """Kích thước phần ảnh được vẽ (đúng tỉ lệ) để giới hạn kéo ảnh mà không mở editor."""
+    size = photo_content_size(slot.source_path())
+    return size[2:] if size else None
+
+
+def clamp_slot_to_window(slot: Slot, window, inset: float = 2.0):
+    """Như StripCanvas.clamp_slot nhưng dùng được cho tờ KHÔNG mở trong editor."""
+    size = _photo_size_for_clamp(slot)
+    if not size:
+        return
+    x0, y0, x1, y1 = window.bounds()
+    slot.zoom, slot.dx, slot.dy = fu.clamp_transform(
+        size[0], size[1], x1 - x0, y1 - y0, slot.zoom, slot.dx, slot.dy,
+        slot.rotation, ZOOM_MIN, ZOOM_MAX, inset)
+
+
+def _migrate_slot(slot: Slot, old_win, new_win):
+    """Ô đổi kích thước: dời ảnh theo tỉ lệ (giữ đúng khung cắt khi cùng tỉ lệ ô) + giới hạn."""
+    if not slot.path:
+        return
+    ox0, oy0, ox1, oy1 = old_win.bounds()
+    nx0, ny0, nx1, ny1 = new_win.bounds()
+    ow, oh, nw, nh = ox1 - ox0, oy1 - oy0, nx1 - nx0, ny1 - ny0
+    if (ow, oh) == (nw, nh):
+        return                              # chỉ đổi vị trí ô → dx/dy vẫn đúng
+    size = _photo_size_for_clamp(slot)
+    if size:
+        k = (fu.cover_base(size[0], size[1], nw, nh, slot.rotation)
+             / fu.cover_base(size[0], size[1], ow, oh, slot.rotation))
+        slot.dx *= k
+        slot.dy *= k
+    else:
+        slot.dx = slot.dy = 0.0
+    clamp_slot_to_window(slot, new_win)
+
+
+def overflow_slots(item: PtbItem, n_slots: int) -> list[tuple[int, Slot]]:
+    """Các ô có ảnh nằm ngoài `n_slots` ô đầu (sẽ thừa khi tờ đổi sang bố cục ít ô hơn)."""
+    return [(k, s) for k, s in enumerate(item.slots) if k >= n_slots and s.path]
+
+
+def retarget_sheet(item: PtbItem, spec) -> list:
+    """Đổi bố cục 1 tờ tại chỗ. Ô thừa có ảnh (khi số ô giảm) được trả về dạng
+    [(Slot, ô cũ)] để nơi gọi chuyển sang tờ mới — Slot được DI CHUYỂN, không sao chép."""
+    new_wins = sl.spec_windows(spec)
+    n = len(new_wins)
+    old_wins = item.windows
+    overflow = [(s, old_wins[k]) for k, s in overflow_slots(item, n)]
+    kept = item.slots[:n]
+    for i, s in enumerate(kept):
+        _migrate_slot(s, old_wins[i], new_wins[i])
+    while len(kept) < n:
+        kept.append(Slot())
+    item.windows, item.slots, item.sheet_spec = new_wins, kept, spec
+    return overflow
+
+
+def pack_slots(pairs: list, spec) -> list[PtbItem]:
+    """Xếp các [(Slot, ô cũ)] lần lượt vào tờ mới theo `spec`."""
+    items = []
+    per = max(1, spec.n_slots)
+    for start in range(0, len(pairs), per):
+        it = new_a4_photo_item(spec)
+        for j, (slot, old_win) in enumerate(pairs[start:start + per]):
+            _migrate_slot(slot, old_win, it.windows[j])
+            it.slots[j] = slot
+        items.append(it)
+    return items
+
+
+def make_sheets(paths, spec) -> list[PtbItem]:
+    """Xếp ảnh lần lượt vào các tờ A4 mới theo bố cục `spec`."""
+    paths = list(paths)
+    out = []
+    while paths:
+        item = new_a4_photo_item(spec)
+        _, paths = assign_paths(item, paths, 0, keep_color=False)
+        out.append(item)
+    return out
+
+
+def apply_sheet_spec(items: list, indices, spec, keep_overflow: bool = True) -> list:
+    """Áp bố cục `spec` cho các tờ `indices`, trả DANH SÁCH TỜ MỚI (không mất ảnh).
+
+    - Tờ trắng hoặc tờ có số ô KHÔNG đổi: đổi bố cục tại chỗ (giữ nguyên vị trí ảnh).
+    - Tờ có ảnh mà số ô đổi: mỗi CỤM tờ liền nhau như vậy được dồn ảnh theo thứ tự (tờ → ô)
+      vào các tờ mới đặt đúng chỗ cụm đó → ảnh không nhảy qua tờ khác cụm / tờ trắng.
+      Cụm chỉ 1 tờ: đổi tại chỗ, ảnh thừa (khi bớt ô) → tờ mới ngay sau
+      (hoặc bỏ nếu keep_overflow=False).
+    """
+    group = {i for i in indices if 0 <= i < len(items)}
+    if not group:
+        return list(items)
+    n = spec.n_slots
+    out: list = []
+    run: list = []
+
+    def flush():
+        if len(run) == 1:
+            it = run[0]
+            over = retarget_sheet(it, spec)
+            out.append(it)
+            if over and keep_overflow:
+                out.extend(pack_slots(over, spec))
+        elif run:
+            pairs = [(s, it.windows[k]) for it in run for k, s in enumerate(it.slots) if s.path]
+            out.extend(pack_slots(pairs, spec))
+        run.clear()
+
+    for i, it in enumerate(items):
+        if i in group and it.filled() and len(it.slots) != n:
+            run.append(it)
+            continue
+        flush()
+        if i in group:
+            retarget_sheet(it, spec)            # cùng số ô / tờ trắng → không có ô thừa
+        out.append(it)
+    flush()
+    return out
+
+
+def snapshot_items(items: list, indices=None):
+    """Ảnh chụp trạng thái để hoàn tác 1 bước đổi bố cục: thứ tự tờ + bố cục, danh sách ô
+    và khung cắt (zoom/dx/dy/góc xoay) của các tờ `indices` (mặc định: mọi tờ)."""
+    idx = range(len(items)) if indices is None else sorted(set(indices))
+    states = []
+    for i in idx:
+        if 0 <= i < len(items):
+            it = items[i]
+            states.append((it, it.windows, it.sheet_spec, list(it.slots),
+                           [(s, s.zoom, s.dx, s.dy, s.rotation) for s in it.slots]))
+    return list(items), states
+
+
+def restore_snapshot(snap) -> list:
+    """Khôi phục ảnh chụp của snapshot_items (giới hạn lại ô cho chắc không hở nền)."""
+    items, states = snap
+    for it, wins, spec, slots, vals in states:
+        it.windows, it.sheet_spec, it.slots = wins, spec, slots
+        for s, z, dx, dy, rot in vals:
+            s.zoom, s.dx, s.dy, s.rotation = z, dx, dy, rot
+        for s, w in zip(slots, wins):
+            if s.path:
+                clamp_slot_to_window(s, w)
+    return list(items)
+
+
+# ── Ảnh đầu vào: kéo thả / dán ──────────────────────────────────────────────
+def is_image_path(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in IMAGE_EXTS
+
+
+def is_readable_image(path: str) -> bool:
+    """Đuôi ảnh hỗ trợ VÀ đọc được header — loại file hỏng / 0 byte / HEIC bị đổi đuôi .jpg
+    (đặt vào ô sẽ in ra ô trắng mà không báo lỗi). Chỉ đọc header, có cache."""
+    return is_image_path(path) and fu.image_header_size(path) is not None
+
+
+def _natural_key(path: str):
+    parts = re.split(r"(\d+)", os.path.basename(path).casefold())
+    return [int(p) if i % 2 else p for i, p in enumerate(parts)]
+
+
+def collect_image_paths(paths) -> tuple[list[str], list[str]]:
+    """Đường dẫn được thả/dán → (ảnh hợp lệ, mục bị bỏ qua).
+    Thư mục: lấy ảnh nằm ngay trong đó (không quét thư mục con); ảnh định dạng không hỗ trợ
+    (HEIC, RAW…) hoặc không đọc được (`is_readable_image`) tính là bị bỏ qua, file khác
+    (Thumbs.db…) lặng lẽ bỏ. Sắp xếp tên kiểu tự nhiên (IMG_2 trước IMG_10) theo từng thư mục."""
+    images, rejected = [], []
+    for p in paths:
+        if os.path.isdir(p):
+            try:
+                names = os.listdir(p)
+            except OSError:
+                rejected.append(p)
+                continue
+            for f in names:
+                fp = os.path.join(p, f)
+                if not os.path.isfile(fp):
+                    continue
+                if is_image_path(fp):
+                    (images if is_readable_image(fp) else rejected).append(fp)
+                elif os.path.splitext(f)[1].lower() in UNSUPPORTED_PHOTO_EXTS:
+                    rejected.append(fp)          # vd ảnh HEIC iPhone → báo cho người dùng
+        elif os.path.isfile(p) and is_readable_image(p):
+            images.append(p)
+        else:
+            rejected.append(p)
+    images.sort(key=lambda q: (os.path.dirname(q).casefold(), _natural_key(q)))
+    return images, rejected
+
+
+def save_pasted_image(img: QImage) -> str | None:
+    """Lưu ảnh dán từ clipboard (không có file gốc) thành PNG trong PASTE_DIR."""
+    if img is None or img.isNull():
+        return None
+    try:
+        os.makedirs(PASTE_DIR, exist_ok=True)
+    except OSError:
+        return None
+    path = fu.unique_path(os.path.join(PASTE_DIR, time.strftime("dan_%Y%m%d_%H%M%S.png")))
+    return path if img.save(path, "PNG") else None
 
 
 def render_item_scaled(item: PtbItem, target_size: tuple[int, int],

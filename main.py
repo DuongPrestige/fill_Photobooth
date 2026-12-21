@@ -14,5 +14,5 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setApplicationName("Photobooth Strip Composer")
     win = MainWindow()
-    win.show()
+    win.showMaximized()             # mở toàn màn hình (vẫn còn thanh tiêu đề / taskbar)
     sys.exit(app.exec())

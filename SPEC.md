@@ -19,9 +19,12 @@ Slot:
     # render_dict(img) — dict cho frame_utils.compose_* (nguồn DUY NHẤT)
 
 PtbItem:
-    frame_path: str
+    frame_path: str | None # None = tờ A4 không khung
     windows: list[Shape]   # vùng fill (shapes.py), top→bottom; parallel với slots
     slots: list[Slot]      # parallel với windows
+    canvas_size: (w, h)    # chỉ tờ A4: px @300 DPI (2480×3508)
+    sheet_spec: SheetSpec  # chỉ tờ A4: bản sao bố cục của riêng tờ (sheet_layout)
+    # swap_slots(a, b) — đổi nguyên object Slot (ảnh mang theo khung cắt/màu/bản làm nét)
 ```
 
 > `windows` là `list[Shape]`, KHÔNG còn là tuple `(x0,y0,x1,y1)`. Mỗi Shape có
@@ -204,7 +207,8 @@ Tách RIÊNG khỏi `frames_cache.json` để "xóa cache dò lại" không mấ
 
 `frame_utils.compose_strip(frame, windows, slots, fmt)`:
 1. Tạo canvas (`ARGB32` nếu PNG, `RGB32` nếu JPG, fill trắng)
-2. Với mỗi (window, slot): cover_fit theo `bounds()` → áp zoom+pan → `setClipPath(clip_path())` → `drawImage`
+2. Với mỗi (window, slot) (`draw_slots`): phủ kín ô theo `bounds()` (`cover_base`) → áp zoom+pan+xoay →
+   `setClipPath(clip_path())` → `drawImage`
 3. Vẽ frame PNG lên trên cùng (frame luôn ở layer trên)
 
 ## Frame format
@@ -278,8 +282,26 @@ Trước khi viết QSS/dialog/canvas-logic mới, kiểm tra các điểm dùng
   (popup phím tắt theo dữ liệu), `unique_path()` (chống ghi đè), `make_checkerboard()`.
   KHÔNG dán lại QSS combo/nút ℹ hay dựng lại dialog phím tắt bằng tay.
 - **Thuộc tính ô ảnh** (`models.Slot`): thêm thuộc tính mới cho ô → sửa `__init__`,
-  `reset_transform`, `copy_from`, `render_dict` trong `Slot` rồi đọc nó trong
+  `reset_transform`/`reset_geometry`, `copy_from`, `render_dict` trong `Slot` rồi đọc nó trong
   `frame_utils.draw_slots`. KHÔNG tự dựng dict slot hay copy từng field ở mode/canvas.
+- **Đặt ảnh vào ô**: `models.assign_paths(item, paths, start, …)` (logic) +
+  `StripEditor.place_photos(paths, start)` (UI: thả / dán / "Đổi ảnh ô này" / dải ảnh / double-click
+  ô trống). KHÔNG tự gán `slot.set_photo` + reload canvas ở mode.
+- **Giới hạn kéo/zoom ảnh**: `frame_utils.cover_base` + `clamp_transform` (dùng bởi
+  `StripCanvas.clamp_slot`, `models.clamp_slot_to_window`, `draw_slots`, `models.slot_print_factor`).
+  Kích thước ảnh đưa vào = `models.photo_content_size` (phần ảnh thật sau khi cắt viền trong suốt).
+- **Nhận ảnh từ ngoài**: `ui/file_drop.install_image_drop(widgets, cb)` (kéo thả) +
+  `paths_from_clipboard()` (dán); lọc/sắp xếp ở `models.collect_image_paths`. Kho ảnh nhập dùng
+  `batch_widgets.PhotoPool`; dải ảnh kéo vào ô dùng `PhotoTray`.
+- **Hộp thoại tiếng Việt**: `helpers.ask_choice(parent, title, text, [nút…])` (nút cuối = Hủy/Esc)
+  và `helpers.ask_text(...)`. KHÔNG dùng `QMessageBox.question` (nút Yes/No tiếng Anh) cho chỗ mới.
+- **JSON trên đĩa**: `frame_utils.read_json(path, default, backup_corrupt)` +
+  `write_json_atomic(path, data)` (ghi file tạm rồi `os.replace`) — meta, cache, preset A4.
+  `backup_corrupt=True`: nội dung hỏng → đổi tên `<file>.bak` (tên chưa dùng) + `JsonCorrupt`; không
+  mở được (bị khóa) → `JsonUnreadable` → nơi gọi KHÔNG ghi đè file.
+- **Xuất ảnh đánh số**: `batch_widgets.export_numbered(parent, items, folder, prefix, fmt, label)`
+  (Batch `PTB`, A4 `A4`).
+- **Vẽ viền ô**: `strip_canvas.paint_slot_outlines(...)` (canvas, ô xem trước A4, hộp thoại bố cục).
 
 ## Output
 
@@ -287,12 +309,16 @@ Trước khi viết QSS/dialog/canvas-logic mới, kiểm tra các điểm dùng
   xuất gần nhất (`SingleMode._last_export_dir`, khởi đầu `output/`). Tên mặc định đi qua
   `helpers.unique_path()` → tự thêm `_1/_2/...` nếu trùng, **không đè file cũ**. Sau khi lưu,
   nhớ lại thư mục đó cho lần xuất sau.
-- Batch export: `PTB_<N>.png/.jpg` vào thư mục chọn. `N` bắt đầu từ
-  `_next_ptb_index(folder)` = (số PTB lớn nhất đang có trong thư mục) + 1 → lần xuất sau **nối
-  tiếp số**, không ghi đè lần trước.
+- Batch export: `PTB_<N>.png/.jpg` vào thư mục chọn qua `batch_widgets.export_numbered`. `N` bắt
+  đầu từ `next_numbered_index(folder, "PTB")` = (số PTB lớn nhất đang có trong thư mục) + 1 → lần
+  xuất sau **nối tiếp số**, không ghi đè lần trước.
 
-> ⚠ Bất biến: mọi đường xuất file phải chống ghi đè — single dùng `unique_path`, batch dùng
-> `_next_ptb_index`. KHÔNG xuất ra tên cố định.
+- A4 export: `A4_<N>.png/.jpg` (cùng `export_numbered`, prefix `A4`),
+  ảnh gắn **300 DPI** (`frame_utils.set_print_dpi`). PDF mặc định `a4_3x3.pdf` / `a4_1anh.pdf`
+  (theo `SheetSpec.slug()`, `a4.pdf` nếu nhiều bố cục) qua `unique_path`.
+
+> ⚠ Bất biến: mọi đường xuất file phải chống ghi đè — single dùng `unique_path`, batch / A4 dùng
+> `export_numbered` (`next_numbered_index`). KHÔNG xuất ra tên cố định.
 
 ## Xuất PDF A4 in màu (BatchMode — chức năng BỔ SUNG)
 
@@ -335,23 +361,99 @@ thì cm mới chính xác — message sau khi xuất có nhắc.
 > Bất biến: tên file PDF qua `unique_path` (chống ghi đè). Hằng số khổ/ lề/ size tách ở
 > `constants.PDF_*` để chỉnh nhanh.
 
-## Ghép ảnh bo góc — A4 3x3 plain sheet
+## Ghép ảnh bo góc — tờ A4 theo bố cục tùy chỉnh (A4PhotoMode)
 
-Mode **Ghép ảnh bo góc** creates printable A4 portrait sheets on a plain white
-background. Despite the mode name, photos use square corners.
+Ghép ảnh lên tờ A4 dọc nền trắng để in rồi cắt (tên mode giữ nguyên; góc ảnh vuông).
 
-- Input workflow mirrors BatchMode photo selection: add photos, click thumbnails
-  to define order, select all / clear / remove selected.
-- Generate groups photos by 9 per sheet. The final sheet may be partial and is
-  marked in overview with the same warning style as BatchMode.
-- Each sheet has 9 fixed rectangular slots in a 3x3 grid:
-  `58.6 x 88.6mm` photos, `4.8mm` horizontal gap, `5.3mm` vertical gap,
-  `12.3mm` left/right margins, `10.3mm` top/bottom margins.
-- The editor reuses `StripEditor`/`StripCanvas` in photo-only mode: select slot,
-  pan, zoom, replace photo, reset slot. Region editing is disabled so print
-  geometry cannot drift.
-- Export supports individual PNG/JPG files named `A4_###` and one multi-page
-  A4 PDF. Output uses white background and 300 DPI for 100% / Actual size print.
+**Bố cục** (`sheet_layout.SheetSpec`, đơn vị mm, 1 chữ số thập phân): `rows × cols`, cỡ ảnh
+`cell_w_mm × cell_h_mm` (mọi ảnh trên tờ CÙNG cỡ), khe `gap_x/gap_y`, lề trái/trên
+`margin_x/margin_y` (`None` = tự căn giữa). `spec_windows()` đổi sang px @300 DPI, **làm tròn từng
+mép** từ toạ độ mm → ô sát nhau dùng chung 1 mép (không hở vệt trắng), 3×3 chuẩn ra đúng pixel bản cũ.
+- Preset có sẵn (khóa, không sửa/xóa): **3×3 chuẩn** 58.6×88.6 mm, khe 4.8/5.3, lề 12.3/10.3 ·
+  **3×3 sát nhau** (khe 0, căn giữa) · **1 ảnh full A4** 198×285 mm (lề an toàn 6 mm) ·
+  **1 ảnh tràn lề** 210×297 (máy in thường sẽ xén mép — có cảnh báo).
+- `validate_spec` → lỗi (chặn: hàng/cột 1–12, ≤ 60 ô, ảnh ≥ 10 mm, vượt khổ A4) + cảnh báo
+  (lề < 6 mm / 0 mm, khe 0, khe < 2 mm). `fill_page` = ảnh lớn nhất vừa tờ (giữ lề an toàn 6 mm).
+- **Preset người dùng**: `a4_presets.json` cạnh exe (`{"version":1,"last_used":…,"presets":[…]}`),
+  riêng từng máy — KHÔNG nằm trong git, gói phát hành hay bản cập nhật (cập nhật không đụng tới).
+  Đọc được UTF-8 (có/không BOM) và UTF-16 (lưu bằng PowerShell/Notepad). File hỏng (kể cả mã ANSI)
+  → đổi tên `.bak` (không đè bản `.bak` cũ), báo 1 lần, dùng danh sách trống. File đang bị chương
+  trình khác giữ → báo, danh sách trống tạm thời, KHÔNG ghi đè (lần sau đọc lại; đọc lại được thì
+  không báo nữa). Tên preset ≤ 60 ký tự, trùng tên so theo tên đã cắt; lưu "Ghi đè" lên preset vừa
+  bị xóa ở cửa sổ khác → lưu thành preset mới; đổi tên preset đã bị xóa → báo, form về "Tùy chỉnh". Mỗi lần
+  lưu/đổi tên/xóa đọc lại file rồi mới ghi → 2 cửa sổ app không đè preset của nhau. Lỗi ghi (thư
+  mục chỉ đọc) → báo rõ, không mất dữ liệu đang có. `last_used` = bố cục mặc định cho tờ tạo mới
+  lần mở sau.
+- Mỗi tờ giữ **bản sao** bố cục (`PtbItem.sheet_spec`) → sửa/xóa preset không đổi tờ đã tạo.
+
+**Trang nhập ảnh**: `PhotoPool` (Thêm / 📋 Dán / kéo thả ảnh-thư mục / chọn theo thứ tự) + combo
+"Bố cục tờ A4" + "⚙ Kích thước ảnh…" + "➕ Thêm tờ trắng" + "Tạo tờ A4 →" (chia theo số ô của bố
+cục; đã có tờ → hỏi **Tạo lại / Thêm vào cuối / Hủy**).
+
+**Trang tổng quan**: ô xem trước ghi `A4 n · 3×3 · 7/9`, viền vàng + ô trống nét đứt = tờ còn ô
+trống. Thả ảnh lên 1 tờ → điền ô trống của tờ đó (dư → tờ mới ngay sau); thả ra vùng trống →
+tờ mới theo bố cục đang chọn. Thanh 2: "Tờ mới: [bố cục]" + "➕ Tờ trắng" +
+"⚙ Kích thước ảnh trên tờ…" + "↶ Hoàn tác bố cục".
+
+**Đổi kích thước** (`ui/a4_layout_dialog.A4LayoutDialog`): form hàng/cột, rộng/cao (giữ tỉ lệ,
+⤢ Lấp đầy tờ), khe (Sát nhau), lề (tự căn giữa); ô mm nhận cả `,` và `.`; xem trước trực tiếp bằng
+ảnh của tờ thuộc phạm vi (bản sao — Hủy không đổi gì) + nét chấm lề an toàn; lỗi đỏ khóa "Áp dụng",
+cảnh báo vàng vẫn cho áp dụng; 💾 Lưu / ✏ Đổi tên / 🗑 Xóa preset. **Phạm vi**: tờ đang sửa · tất cả
+tờ · từng nhóm cùng bố cục (nhãn ghi cả khe/lề + tên preset để phân biệt "3×3 chuẩn" với "3×3 sát
+nhau") · chỉ tờ tạo mới; "Dùng làm mặc định khi tạo tờ mới" (phạm vi "chỉ tờ tạo mới" luôn bật, đổi
+sang phạm vi khác thì trả lại lựa chọn trước đó). **Enter** trong ô số chỉ xác nhận giá trị — không
+đóng hộp thoại (áp dụng = bấm nút). Preset đã bị đổi/xóa ở nơi khác → form coi là "Tùy chỉnh".
+Bố cục mặc định chỉ được lưu khi áp dụng thành công (Hủy ở câu hỏi bớt ô → không đổi gì).
+- Áp dụng = `models.apply_sheet_spec(items, indices, spec)` → **không mất ảnh**: cùng số ô → đổi
+  tại chỗ (dx/dy co giãn theo ô rồi giới hạn lại); 1 tờ bớt ô → hỏi **Chuyển sang tờ mới / Bỏ ảnh
+  dư / Hủy**; nhiều tờ đổi số ô → mỗi **cụm tờ có ảnh liền nhau** được dồn ảnh theo thứ tự vào các
+  tờ mới đặt đúng chỗ cụm đó; tờ trắng và tờ không đổi số ô đổi tại chỗ và ngắt cụm → ảnh không nhảy
+  qua tờ trắng / sang nhóm khác.
+- `snapshot_items(items, indices)` trước khi áp dụng (chỉ các tờ trong phạm vi, gồm cả góc xoay) →
+  "↶ Hoàn tác bố cục" (1 bước; khôi phục xong giới hạn lại ô cho khỏi hở nền). Mất khi đặt/xóa ảnh,
+  thêm/xóa tờ hoặc chỉnh khung cắt (zoom / kéo / xoay / đặt lại — `StripEditor.slotEdited`).
+- Đang sửa 1 tờ khi áp dụng/hoàn tác: nạp lại (hoặc rời) editor TRƯỚC rồi mới dựng lại tổng quan
+  (hộp tiến trình chạy vòng sự kiện — canvas không được giữ ô cũ).
+
+**Sửa 1 tờ**: trái là `PhotoTray` (ảnh đã nhập, huy hiệu = số lần đang dùng trên các tờ; kéo vào ô,
+double-click = đặt vào ô đang chọn) + `StripEditor(allow_region_edit=False, focus_on_click=True)`.
+Dải ảnh: tiêu đề "Ảnh đã nhập (n)", **luôn 4 ảnh / hàng** (ô vuông = bề rộng dải / 4), thumbnail giữ tỉ lệ
+(dọc/ngang không bị cắt), ảnh nhập giải mã thumbnail 300px. Dải và tờ nằm trong `QSplitter`: mặc định dải
+rộng ≈ nửa chiều cao (ô ≈ chiều cao / 8, tự chỉnh theo chiều cao cửa sổ, tối đa 40% bề ngang). Kéo mép →
+ảnh to / nhỏ theo (vẫn 4 / hàng, tối thiểu 220px); đã kéo thì giữ bề rộng đó khi mở tờ khác / đổi cỡ cửa sổ
+(trong phiên).
+Thanh trên: "📂 Thêm ảnh vào ô trống", "⚙ Kích thước tờ này…", "↶ Hoàn tác bố cục", "🗑 Xóa tờ A4".
+Tờ 1 ảnh tự chọn ô 0. Ảnh đưa vào từ ngoài (thả / dán / chọn file — `StripEditor.photosPlaced`) tự
+thêm vào danh sách ảnh (im lặng, bỏ ảnh đã có); đổi chỗ ô không thêm gì. Ảnh dư khi hết ô → vào
+danh sách + thông báo. Dải ảnh chỉ cho **sao chép** khi kéo (`setSupportedDragActions(CopyAction)`)
+→ kéo ra Explorer / app khác không làm mất ảnh khỏi dải.
+
+**Xuất**: có tờ trống → hỏi "Bỏ qua tờ trống / Vẫn xuất / Hủy". PNG/JPG `A4_###` 300 DPI; PDF qua
+`pdf_export.open_a4_pdf` (A4, lề 0, 300 DPI), chỉ `newPage()` ngay trước khi vẽ → không có trang
+trắng thừa. In 100% / "Actual size".
+
+## Đưa ảnh vào app: kéo thả / dán (mọi mode)
+
+- `ui/file_drop.install_image_drop(widgets, cb)` gắn bộ lọc sự kiện: nhận file ảnh / thư mục từ
+  Explorer (CopyAction — không bao giờ Move), xử lý SAU khi thả (`QTimer.singleShot(0)`) để hộp
+  thoại không chạy trong vòng lặp kéo thả của Windows. Thư mục: lấy ảnh ngay trong đó (không quét
+  thư mục con); sắp xếp tên tự nhiên (IMG_2 trước IMG_10); file không hỗ trợ (HEIC, txt…) bị bỏ qua
+  và báo số lượng ("Bỏ qua n file không phải ảnh hỗ trợ (ảnh HEIC cần đổi sang JPG)"). Trong thư mục,
+  ảnh định dạng không hỗ trợ (`constants.UNSUPPORTED_PHOTO_EXTS`: HEIC/AVIF/GIF/RAW…) cũng được đếm
+  để báo; file khác (Thumbs.db…) lặng lẽ bỏ. Định dạng hỗ trợ: `constants.IMAGE_EXTS`. File đúng đuôi
+  nhưng không đọc được header (0 byte, tải dở, HEIC đổi đuôi .jpg) cũng bị bỏ + báo
+  (`models.is_readable_image`) — kể cả ảnh chọn bằng hộp thoại / dải ảnh (`StripEditor.place_photos`),
+  nếu không ô sẽ được tính là có ảnh nhưng in ra trắng.
+- **Dán** (Ctrl+V / nút 📋): file đã Copy trong Explorer → đường dẫn; đường dẫn dạng chữ; ảnh trong
+  clipboard (chụp màn hình, copy từ web) → lưu PNG `cache/pasted/dan_<thời gian>.png`.
+- **Danh sách ảnh** (`PhotoPool`, Ghép nhiều PTB + Ghép ảnh bo góc): thả / dán = thêm vào cuối
+  (cho phép trùng để in 1 ảnh nhiều lần).
+- **Ô ảnh** (`StripCanvas`, mọi editor): kéo qua → ô đích tô xanh "⬇ Thả vào ô n"; thả vào ô =
+  thay ảnh ô đó (giữ độ sáng/bão hòa, đặt lại khung cắt + góc xoay, bỏ bản làm nét cũ) rồi ảnh còn
+  lại điền các ô TRỐNG kế tiếp; thả ngoài ô = điền ô trống. Đang phóng to 1 ô → thả vào ô đó.
+  Ctrl+V dán vào ô đang chọn. Double-click ô trống = chọn ảnh. **Alt+kéo** ô sang ô khác = đổi chỗ
+  2 ảnh (Esc hủy). Chế độ Sửa vùng không nhận thả.
+- App chạy quyền Administrator → Windows chặn kéo thả từ Explorer (UIPI); `PhotoPool` hiện cảnh báo.
 
 ## Photo Rotation
 
@@ -409,11 +511,13 @@ free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
   EXIF), thu nhỏ cạnh dài ≤ `INPUT_MAX_SIDE` (1024) → engine ×4 (in "xx.xx%" ra stderr) →
   `finalize_output`: mức **Nhẹ** trộn 50% ảnh AI với ảnh phóng to thường (gói chính thức không có
   model nhẹ), giới hạn `OUTPUT_MAX_SIDE` (4096), lưu JPG 95 vào `cache/enhanced/`, `prune_cache` ≤ 2 GB.
-- **Hệ số phóng khi in**: `enhance.upsample_factor` = cùng công thức cover-fit với `draw_slots`
-  × zoom. ≤1.05 đủ nét (xanh), ≤1.6 nên làm nét (vàng), >1.6 rất nên (đỏ). Hiện ở panel, cập nhật
+- **Hệ số phóng khi in**: `models.slot_print_factor` = cùng công thức `cover_base` với `draw_slots`
+  × zoom, tính trên phần ảnh thật (`photo_content_size` — PNG viền trong suốt bị cắt), tờ A4 tính cả
+  giới hạn giải mã `A4_DECODE_HARD_MAX`. ≤1.05 đủ nét (xanh), ≤1.6 nên làm nét (vàng), >1.6 rất nên (đỏ). Hiện ở panel, cập nhật
   khi đổi ô/zoom/xoay.
 - **Hàng đợi** (`ui/enhance_runner.EnhanceQueue`): chạy lần lượt bằng `QProcess` (không đơ UI),
-  bỏ trùng ô đang chờ, cache hit xong ngay (đồng bộ), tín hiệu `jobStarted/progress/slotDone/
+  bỏ trùng theo (ô, ảnh) — ô đã đổi ảnh khi đang chờ thì việc cũ bị bỏ qua (`SKIPPED`, không báo
+  lỗi) còn yêu cầu cho ảnh mới vẫn chạy; `pending_slots()` chỉ tính việc còn đúng ảnh; cache hit xong ngay (đồng bộ), tín hiệu `jobStarted/progress/slotDone/
   slotFailed/allDone`, `cancel()` kill tiến trình. Lỗi Vulkan → thông báo "Máy không hỗ trợ GPU".
 - **Panel** (`ui/enhance_panel.EnhancePanel`, mục "LÀM NÉT (AI)" của thanh bên phải): trạng thái,
   mức Nhẹ/Mạnh, "Làm nét ô này", "Làm nét cả trang" (chỉ ô hệ số > 1.05; nếu mọi ô đã đủ nét
@@ -445,7 +549,8 @@ free-angle spinbox, and exported PNG/JPG/PDF output uses the same transform.
 - **Gói phát hành** (`release.py`): zip `PhotoboothComposer_v<ver>.zip` gồm thư mục
   `PhotoboothComposer/` chứa `PhotoboothComposer.exe`, `frames/`, `frames_meta.json`,
   `frames_cache.json`, `tools/realesrgan/`, `HUONG_DAN.txt`. Máy mới: tải zip từ trang Releases,
-  giải nén, chạy exe.
+  giải nén, chạy exe. `a4_presets.json` (preset kích thước A4 của từng máy) KHÔNG nằm trong gói
+  và cập nhật không đụng tới → preset được giữ nguyên.
 
 ## Preview Performance
 
@@ -456,3 +561,12 @@ full A4 300-DPI rendering. Source photos for frame-less A4 are decoded with
 bounded dimensions based on the target slot size, so very large PNG/JPG files do
 not exceed Qt allocation limits while still retaining print detail. The canvas
 also loads bounded-size preview images for editing.
+
+- `models.slot_decode_dim(item, idx, render_scale)`: cạnh dài cần giải mã tính từ kích thước
+  ảnh đọc ở header (`frame_utils.image_header_size`, có xoay EXIF, có cache) × cover-fit × zoom
+  × 1.5, trần `A4_DECODE_HARD_MAX` (5000 px) và không vượt ảnh gốc. `slot_print_factor` tính cả
+  trần này → panel làm nét báo đúng độ phóng khi in.
+- `StripCanvas._preview_dim(idx)`: tờ A4 nạp ảnh xem trước theo tỉ lệ ô trên tờ (400–1200 px),
+  strip PTB 1800 px; tờ A4 không cấp phát ảnh nền trắng full-size.
+- `trim_transparent_padding` tìm vùng ảnh bằng Pillow `getbbox` (không duyệt từng pixel);
+  cache ảnh đã chỉnh màu giới hạn cả số lượng lẫn dung lượng (200 MB).

@@ -18,6 +18,7 @@ import hashlib
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QImage, QImageReader, QPainter
 
+import frame_utils as fu
 from constants import (
     ENHANCE_ENGINE_DIR, ENHANCE_CACHE_DIR, ENHANCE_CACHE_MAX_BYTES,
 )
@@ -69,31 +70,7 @@ def parse_progress(text: str) -> float | None:
 # ── kích thước & hệ số phóng ────────────────────────────────────────────────
 def image_size(path: str) -> tuple[int, int] | None:
     """Kích thước ảnh đã xoay theo EXIF, đọc header (không giải mã cả ảnh)."""
-    rdr = QImageReader(path)
-    rdr.setAutoTransform(True)
-    sz = rdr.size()
-    if not sz.isValid():
-        return None
-    w, h = sz.width(), sz.height()
-    if rdr.transformation().value & 0x4:          # TransformationRotate90 → đổi cạnh
-        w, h = h, w
-    return w, h
-
-
-def upsample_factor(pw: int, ph: int, ww: float, wh: float,
-                    zoom: float = 1.0, rotation: float = 0.0) -> float:
-    """Số lần ảnh (pw×ph) bị phóng to khi lấp ô (ww×wh) — cùng công thức cover-fit
-    của frame_utils.draw_slots. > 1 nghĩa là ảnh thiếu điểm ảnh → in ra bị mờ."""
-    import math
-    if pw <= 0 or ph <= 0:
-        return 0.0
-    if rotation:
-        rad = math.radians(rotation)
-        c, s = abs(math.cos(rad)), abs(math.sin(rad))
-        base = max((ww * c + wh * s) / pw, (ww * s + wh * c) / ph)
-    else:
-        base = max(ww / pw, wh / ph)
-    return base * max(1.0, zoom)
+    return fu.image_header_size(path)
 
 
 # ── cache ────────────────────────────────────────────────────────────────────

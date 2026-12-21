@@ -11,6 +11,11 @@ dist/
 
 # Generated at runtime
 output/
+# Preset kích thước ảnh A4 — riêng từng máy, không commit / không đóng gói
+a4_presets.json
+# Bản sao lưu khi file JSON hỏng (vd frames_meta.json.bak, a4_presets.json_1.bak) + file tạm khi ghi
+*.json*.bak
+*.json.tmp
 
 # Frame assets and frame-edit metadata are project data
 !frames/

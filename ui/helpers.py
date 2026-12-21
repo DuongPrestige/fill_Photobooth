@@ -1,7 +1,6 @@
-import os
-
 from PyQt6.QtWidgets import (
     QToolButton, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QWidget, QPushButton,
+    QMessageBox, QLineEdit,
 )
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon
@@ -9,18 +8,8 @@ from PyQt6.QtGui import QPixmap, QPainter, QColor, QIcon
 import frame_utils as fu
 
 
-def unique_path(path: str) -> str:
-    """Return `path` if free, else insert _1, _2, ... before the extension so
-    an existing file is never overwritten. e.g. a.png → a_1.png → a_2.png."""
-    if not os.path.exists(path):
-        return path
-    base, ext = os.path.splitext(path)
-    i = 1
-    while True:
-        cand = f"{base}_{i}{ext}"
-        if not os.path.exists(cand):
-            return cand
-        i += 1
+# chống ghi đè file — cài đặt ở frame_utils (models cũng dùng), UI import từ đây như cũ
+unique_path = fu.unique_path
 
 
 def btn_style(color: str) -> str:
@@ -145,3 +134,62 @@ def photo_thumb(path: str, size: int = 72) -> QIcon | None:
     if img is None:
         return None
     return QIcon(QPixmap.fromImage(img))
+
+
+def ask_choice(parent, title: str, text: str, buttons: list[str],
+               default: int = 0, icon=QMessageBox.Icon.Question) -> int:
+    """Hộp thoại nhiều lựa chọn với nhãn nút tiếng Việt (QMessageBox chuẩn hiện
+    Yes/No tiếng Anh). Trả chỉ số nút được bấm; đóng hộp thoại / Esc → -1.
+    Nút cuối cùng được coi là "Hủy" (Esc)."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setIcon(icon)
+    btns = []
+    for i, label in enumerate(buttons):
+        role = (QMessageBox.ButtonRole.RejectRole if i == len(buttons) - 1 and len(buttons) > 1
+                else QMessageBox.ButtonRole.AcceptRole)
+        btns.append(box.addButton(label, role))
+    if 0 <= default < len(btns):
+        box.setDefaultButton(btns[default])
+    if len(btns) > 1:
+        box.setEscapeButton(btns[-1])
+    box.exec()
+    clicked = box.clickedButton()
+    for i, b in enumerate(btns):
+        if b is clicked:
+            return i
+    return -1
+
+
+def ask_text(parent, title: str, label: str, text: str = "",
+             ok_label: str = "Lưu") -> str | None:
+    """Hộp nhập 1 dòng chữ (nút tiếng Việt). Trả chuỗi đã strip, hoặc None nếu Hủy/rỗng."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle(title)
+    dlg.setMinimumWidth(380)
+    v = QVBoxLayout(dlg)
+    lbl = QLabel(label)
+    lbl.setStyleSheet("color:#ddd;")
+    v.addWidget(lbl)
+    edit = QLineEdit(text)
+    edit.setStyleSheet(line_edit_style())
+    edit.selectAll()
+    v.addWidget(edit)
+    row = QHBoxLayout()
+    row.addStretch()
+    ok = QPushButton(ok_label)
+    ok.setStyleSheet(btn_style("#0078d4"))
+    ok.setDefault(True)
+    cancel = QPushButton("Hủy")
+    cancel.setStyleSheet(btn_style("#555"))
+    ok.clicked.connect(dlg.accept)
+    cancel.clicked.connect(dlg.reject)
+    edit.textChanged.connect(lambda t: ok.setEnabled(bool(t.strip())))
+    ok.setEnabled(bool(text.strip()))
+    row.addWidget(ok)
+    row.addWidget(cancel)
+    v.addLayout(row)
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return edit.text().strip() or None

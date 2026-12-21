@@ -6,14 +6,15 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import pyqtSignal
 
-from constants import ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR
+from constants import ACCENT, GREEN, SLOTS_PER_PTB, OUTPUT_DIR, IMAGE_FILE_FILTER
 from models import (
     PtbItem, render_item, last_photo_dir, remember_photo_dir, resolve_regions,
-    delete_frame, frame_display_name,
+    delete_frame, frame_display_name, assign_paths, is_readable_image,
 )
 from ui.helpers import btn_style, unique_path, combo_style
 from ui.frame_gallery import FrameGallery
 from ui.strip_editor import StripEditor
+from ui.file_drop import skipped_text
 
 
 class SingleMode(QWidget):
@@ -79,6 +80,7 @@ class SingleMode(QWidget):
         rv.addLayout(top)
 
         self.editor = StripEditor()
+        self.editor.photosChanged.connect(self._update_export_enabled)
         rv.addWidget(self.editor, stretch=1)
         root.addWidget(right, stretch=1)
 
@@ -133,17 +135,20 @@ class SingleMode(QWidget):
         n = len(self.item.slots)
         paths, _ = QFileDialog.getOpenFileNames(
             self, f"Chọn ảnh (tối đa {n})",
-            last_photo_dir(),
-            "Ảnh (*.jpg *.jpeg *.png *.bmp *.webp *.tiff)"
-        )
+            last_photo_dir(), IMAGE_FILE_FILTER)
         if not paths:
             return
         remember_photo_dir(paths[0])
-        for i, p in enumerate(paths[:n]):
-            self.item.slots[i].set_photo(p)
-            self.item.slots[i].reset_transform()
+        ok = [p for p in paths if is_readable_image(p)]
+        if not ok:
+            self.editor.show_notice(skipped_text(len(paths)))
+            return
+        assign_paths(self.item, ok[:n], 0, only_empty=False, keep_color=False)
         self.editor.load_item(self.item)
         self._update_export_enabled()
+        if len(ok) < len(paths):
+            self.editor.show_notice(skipped_text(len(paths) - len(ok)))
+        paths = ok
         if len(paths) > n:
             QMessageBox.information(
                 self, "Đã chọn nhiều ảnh",

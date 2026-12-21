@@ -5,15 +5,16 @@ from PyQt6.QtWidgets import (
     QSlider, QToolButton, QFileDialog, QComboBox, QDoubleSpinBox, QFrame,
     QSpinBox, QScrollArea,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QShortcut, QKeySequence
 
-from constants import ZOOM_MAX, ACCENT
-from models import PtbItem, last_photo_dir, remember_photo_dir
+from constants import ZOOM_MAX, ACCENT, IMAGE_FILE_FILTER
+from models import PtbItem, last_photo_dir, remember_photo_dir, assign_paths, is_readable_image
 from ui.helpers import btn_style, combo_style, info_button, show_shortcuts_dialog
 from ui.strip_canvas import StripCanvas
 from ui.region_edit import _SHAPE_ITEMS
 from ui.enhance_panel import EnhancePanel
+from ui.file_drop import paths_from_clipboard, skipped_text
 
 
 _SLIDER_QSS = (
@@ -62,10 +63,18 @@ def _section(title: str) -> QLabel:
 
 
 class StripEditor(QWidget):
-    """Reusable editor: canvas + background picker + per-slot zoom/replace/reset."""
+    """Reusable editor: canvas + background picker + per-slot zoom/replace/reset.
+
+    Đưa ảnh vào ô (dùng chung mọi mode): kéo thả file / dải ảnh vào ô, Ctrl+V dán,
+    "Đổi ảnh ô này", double-click ô trống → đều đi qua `place_photos()`.
+    """
+    photosChanged = pyqtSignal()        # ảnh trong các ô đổi (đặt / dán / đổi chỗ)
+    photosPlaced = pyqtSignal(list)     # đường dẫn ảnh VỪA đặt vào ô (thả / dán / chọn file)
+    leftoverPhotos = pyqtSignal(list)   # ảnh thả/dán thừa vì hết ô trống
+    slotEdited = pyqtSignal()           # khung cắt của ô đổi (kéo / zoom / xoay / đặt lại)
 
     def __init__(self, allow_region_edit: bool = True, default_bg: str = "#000000",
-                 focus_on_click: bool = False):
+                 focus_on_click: bool = False, accept_drops: bool = True):
         super().__init__()
         self.allow_region_edit = allow_region_edit
         v = QVBoxLayout(self)
@@ -101,6 +110,11 @@ class StripEditor(QWidget):
         self.canvas.slotSelected.connect(self._on_slot_selected)
         self.canvas.focus_on_click = focus_on_click
         self.canvas.focusChanged.connect(self._on_focus_changed)
+        self.canvas.accept_photo_drops = accept_drops
+        self.canvas.photosDropped.connect(self._on_photos_dropped)
+        self.canvas.slotSwapRequested.connect(self._on_swap_requested)
+        self.canvas.slotActivated.connect(self._on_slot_activated)
+        self.canvas.slotEdited.connect(lambda _i: self.slotEdited.emit())
         left.addWidget(self.canvas, stretch=1)
 
         # background color picker row
@@ -117,7 +131,10 @@ class StripEditor(QWidget):
             b.clicked.connect(lambda _, c=color: self._set_bg(c))
             self._bg_swatches.append((b, color))
             bg_row.addWidget(b)
-        bg_row.addStretch()
+        self.notice = QLabel("")
+        self.notice.setStyleSheet("color:#f0b429; font-size:12px;")
+        self._notice_token = 0
+        bg_row.addWidget(self.notice, stretch=1)
         bg_row.addWidget(info_button(self._show_shortcuts))
         left.addLayout(bg_row)
         self._set_bg(default_bg)
@@ -148,7 +165,8 @@ class StripEditor(QWidget):
         self.lbl_slot.setStyleSheet("color:#fff; font-weight:bold; font-size:18px;")
         pv.addWidget(self.lbl_slot)
         hint = QLabel("Bấm vào một ô trên tờ để chỉnh ảnh trong ô đó."
-                      + (" Chuột phải vào ô để phóng to xem màu." if focus_on_click else ""))
+                      + (" Chuột phải vào ô để phóng to xem màu." if focus_on_click else "")
+                      + (" Kéo ảnh vào ô hoặc Ctrl+V để dán." if accept_drops else ""))
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#999; font-size:13px;")
         pv.addWidget(hint)
@@ -266,6 +284,11 @@ class StripEditor(QWidget):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(lambda d=delta: self._rotate_shortcut(d))
+        if accept_drops:
+            # ô nhập số đang có con trỏ sẽ tự nhận Ctrl+V (dán chữ) trước shortcut này
+            sc = QShortcut(QKeySequence.StandardKey.Paste, self)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(self.paste_photos)
 
         self._set_mode(False)
 
@@ -305,6 +328,12 @@ class StripEditor(QWidget):
                 ("Q / E", "Xoay ảnh trái / phải 90°"),
                 ("Shift + Q / Shift + E", "Xoay tinh trái / phải 1°"),
                 ("Double-click thanh màu", "Đưa độ sáng / bão hòa về 0"),
+            ]),
+            ("📥  Đưa ảnh vào ô", [
+                ("Kéo ảnh vào ô", "Từ Explorer / dải ảnh bên trái (nhiều ảnh: điền tiếp ô trống)"),
+                ("Ctrl + V", "Dán ảnh / file ảnh đã copy vào ô đang chọn"),
+                ("Double-click ô trống", "Chọn ảnh cho ô"),
+                ("Alt + Kéo ảnh sang ô khác", "Đổi chỗ 2 ảnh (giữ nguyên chỉnh sửa)"),
             ]),
             ("🔍  Phóng to ô (Ghép ảnh bo góc)", [
                 ("Chuột phải vào ô", "Phóng to ô lấp đầy khung nhìn, đúng tỉ lệ in"),
@@ -356,6 +385,7 @@ class StripEditor(QWidget):
         item = self.canvas.item
         has_photo = idx >= 0 and item is not None and item.slots[idx].path is not None
         self.btn_replace.setEnabled(idx >= 0 and item is not None)
+        self.btn_replace.setText("Đổi ảnh ô này" if has_photo or idx < 0 else "Chọn ảnh cho ô này")
         self.btn_reset.setEnabled(has_photo)
         self.zoom.setEnabled(has_photo)
         self.btn_rot_left.setEnabled(has_photo)
@@ -455,6 +485,7 @@ class StripEditor(QWidget):
         self.canvas.clamp_slot(idx)
         self.canvas._render()
         self.enhance_panel.refresh()      # hệ số phóng khi in phụ thuộc zoom
+        self.slotEdited.emit()
 
     @staticmethod
     def _norm_rotation(value: float) -> float:
@@ -474,6 +505,7 @@ class StripEditor(QWidget):
         self.canvas.clamp_slot(idx)
         self.canvas._render()
         self.enhance_panel.refresh()
+        self.slotEdited.emit()
 
     def _rotate_slot(self, delta: float):
         idx = self.canvas.selected
@@ -491,6 +523,7 @@ class StripEditor(QWidget):
             return
         self.canvas.item.slots[idx].reset_transform()
         self.canvas._render()
+        self.slotEdited.emit()
         self._on_slot_selected(idx)
 
     def _replace_slot(self):
@@ -498,14 +531,77 @@ class StripEditor(QWidget):
         if idx < 0:
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "Chọn ảnh cho ô này", last_photo_dir(),
-            "Ảnh (*.jpg *.jpeg *.png *.bmp *.webp *.tiff)"
-        )
+            self, "Chọn ảnh cho ô này", last_photo_dir(), IMAGE_FILE_FILTER)
         if not path:
             return
         remember_photo_dir(path)
-        s = self.canvas.item.slots[idx]
-        s.set_photo(path)
-        s.reset_transform()
-        self.canvas.reload_slot_image(idx)
-        self._on_slot_selected(idx)
+        self.place_photos([path], idx)
+
+    # ── đưa ảnh vào ô: thả / dán / đổi ảnh / dải ảnh (một đường dùng chung) ────
+    def place_photos(self, paths: list[str], start: int = -1, rejected: int = 0) -> list[str]:
+        """Đặt ảnh vào tờ đang sửa: ô `start` (thay ảnh cũ, giữ màu) rồi các ô TRỐNG kế
+        tiếp; start = -1 → chỉ điền các ô trống từ đầu tờ. Trả ảnh còn dư (hết ô trống).
+        File không đọc được bị bỏ (cộng với `rejected` của nơi gọi) và báo 1 dòng."""
+        item = self.canvas.item
+        ok = [p for p in paths if is_readable_image(p)]
+        skipped = rejected + len(paths) - len(ok)
+        paths = ok
+        if item is None or not paths:
+            if item is not None and skipped:
+                self.show_notice(skipped_text(skipped))
+            return paths
+        if start >= 0:
+            used, left = assign_paths(item, paths, start, replace_start=True)
+        else:
+            used, left = assign_paths(item, paths, 0)
+        for i in used:
+            self.canvas.clear_busy(i)            # ảnh mới: bỏ lớp phủ làm nét của ảnh cũ
+            self.canvas.reload_slot_image(i, render=False)
+        if used:
+            self.canvas.select_slot(used[0])     # vẽ lại + cập nhật bảng công cụ
+            self.photosPlaced.emit([item.slots[i].path for i in used])
+            self.photosChanged.emit()
+        notes = [f"Còn {len(left)} ảnh chưa đặt — tờ đã hết ô trống."] if left else []
+        if skipped:
+            notes.append(skipped_text(skipped))
+        if notes:
+            self.show_notice(" ".join(notes))
+        if left:
+            self.leftoverPhotos.emit(left)
+        return left
+
+    def paste_photos(self):
+        if self.canvas.item is None or self.canvas._region_mode:
+            return
+        paths, rejected = paths_from_clipboard()
+        if not paths:
+            self.show_notice("Clipboard không có ảnh để dán."
+                             if not rejected else skipped_text(rejected))
+            return
+        self.place_photos(paths, self.canvas.selected, rejected)
+
+    def _on_photos_dropped(self, target: int, paths: list, rejected: int = 0):
+        self.place_photos(paths, target, rejected)
+
+    def _on_slot_activated(self, idx: int):
+        item = self.canvas.item
+        if item is not None and item.slots[idx].path is None:
+            if idx != self.canvas.selected:
+                self.canvas.select_slot(idx)
+            self._replace_slot()
+
+    def _on_swap_requested(self, a: int, b: int):
+        item = self.canvas.item
+        if item is None:
+            return
+        item.swap_slots(a, b)
+        self.canvas.swap_slot_images(a, b)
+        self.canvas.select_slot(b)
+        self.photosChanged.emit()
+
+    def show_notice(self, text: str, ms: int = 7000):
+        """Dòng thông báo ngắn dưới khung xem (tự ẩn)."""
+        self._notice_token += 1
+        token = self._notice_token
+        self.notice.setText(text)
+        QTimer.singleShot(ms, lambda: token == self._notice_token and self.notice.setText(""))

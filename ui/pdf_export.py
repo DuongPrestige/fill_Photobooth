@@ -17,6 +17,7 @@ from PyQt6.QtGui import QPainter, QPdfWriter, QPageSize, QPageLayout, QTransform
 from PyQt6.QtWidgets import QApplication
 
 import models as m
+from sheet_layout import mm_to_px as _mm_to_px
 from constants import (
     A4_W_MM, A4_H_MM, PDF_DPI, PDF_PAGE_MARGIN_MM, PDF_GAP_MM, PDF_LAYOUT,
     PDF_1XN_PER_PAGE_DEFAULT,
@@ -193,10 +194,6 @@ def _center_grid_page(pg, usable_w, usable_h):
 
 
 # ── render PDF ───────────────────────────────────────────────────────────────
-def _mm_to_px(v, dpi):
-    return v / 25.4 * dpi
-
-
 def _draw_placement(painter, p, dpi):
     img = m.render_item(p.item, "JPG")     # nền trắng cho in
     if img is None:
@@ -223,6 +220,21 @@ def _draw_placement(painter, p, dpi):
     painter.drawImage(dest, img)
 
 
+def open_a4_pdf(path: str, dpi: float = PDF_DPI):
+    """QPdfWriter A4 dọc, lề 0 (tự quản lý lề trong toạ độ), toạ độ = px ở `dpi`.
+    Trả (writer, painter) — nhớ painter.end(). Dùng chung cho BatchMode + A4PhotoMode."""
+    writer = QPdfWriter(path)
+    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    writer.setPageOrientation(QPageLayout.Orientation.Portrait)
+    writer.setResolution(int(dpi))
+    writer.setPageMargins(QMarginsF(0, 0, 0, 0))
+    painter = QPainter(writer)
+    painter.setRenderHints(
+        QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+    )
+    return writer, painter
+
+
 def export_pdf(items, path, dpi=PDF_DPI, per_page_1xn=PDF_1XN_PER_PAGE_DEFAULT, progress=None):
     """Xuất tất cả items ra 1 file PDF A4. Trả (n_pages, n_strips_drawn).
     per_page_1xn: số strip 1×N mỗi trang (6 = auto-fit; 5 = đúng 5×15cm)."""
@@ -230,28 +242,20 @@ def export_pdf(items, path, dpi=PDF_DPI, per_page_1xn=PDF_1XN_PER_PAGE_DEFAULT, 
     if not pages:
         return 0, 0
 
-    writer = QPdfWriter(path)
-    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
-    writer.setPageOrientation(QPageLayout.Orientation.Portrait)
-    writer.setResolution(dpi)
-    writer.setPageMargins(QMarginsF(0, 0, 0, 0))  # tự quản lý lề trong toạ độ
-
-    painter = QPainter(writer)
-    painter.setRenderHints(
-        QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
-    )
+    writer, painter = open_a4_pdf(path, dpi)
     total = sum(len(p) for p in pages)
     drawn = 0
     try:
         for pi, page in enumerate(pages):
-            if pi > 0:
-                writer.newPage()
-            for p in page:
+            for j, p in enumerate(page):
                 if progress is not None:
                     if progress.wasCanceled():
-                        return pi + 1, drawn
+                        # chỉ tính trang đã có nội dung (newPage gọi ngay trước khi vẽ)
+                        return pi + (1 if j > 0 else 0), drawn
                     progress.setValue(drawn)
                     QApplication.processEvents()
+                if j == 0 and pi > 0:
+                    writer.newPage()
                 _draw_placement(painter, p, dpi)
                 drawn += 1
     finally:

@@ -32,7 +32,7 @@ _README = f"""Photobooth Composer v{APP_VERSION}
 1. Giải nén TOÀN BỘ thư mục này ra ổ đĩa (vd D:\\PhotoboothComposer). Không chạy trong file zip.
 2. Mở {APP_EXE_NAME}. Nếu Windows cảnh báo SmartScreen: bấm "More info" -> "Run anyway".
 3. Lần sau có bản mới: phần mềm tự báo, bấm "Cập nhật ngay" (hoặc nút "Kiểm tra cập nhật").
-   Khung và vùng khung đã chỉnh trên máy được giữ nguyên.
+   Khung, vùng khung đã chỉnh và preset kích thước ảnh A4 (a4_presets.json) được giữ nguyên.
 
 Giữ nguyên cấu trúc: exe, frames\\, frames_meta.json, tools\\ phải nằm cùng một thư mục.
 Làm nét AI cần card đồ họa hỗ trợ Vulkan.

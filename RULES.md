@@ -18,7 +18,9 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
 2. **Phải dùng hàm/lớp có sẵn** thay vì copy-paste hay inline lại logic. Ví dụ điển hình:
    QSS dùng `btn_style/line_edit_style/combo_style`; nút ℹ dùng `info_button`; popup phím tắt
    dùng `show_shortcuts_dialog`; lưu file dùng `unique_path`; zoom/pan canvas mix `ViewportZoomMixin`;
-   sửa vùng mix `RegionEditMixin`; hình bbox kế thừa `_BBoxShape`.
+   sửa vùng mix `RegionEditMixin`; hình bbox kế thừa `_BBoxShape`; hỏi người dùng dùng `ask_choice`;
+   nhận ảnh kéo thả/dán dùng `ui/file_drop`; kho ảnh nhập dùng `PhotoPool`; đặt ảnh vào ô dùng
+   `StripEditor.place_photos` / `models.assign_paths`.
 3. **Khi định hướng chức năng mới**, trước tiên rà soát kiến trúc hiện tại
    ([ARCHITECTURE.md](ARCHITECTURE.md): Layer separation + Import graph) và phần
    "Tổ chức code khi phát triển thêm" bên dưới, rồi quyết định: phần nào dùng lại được,
@@ -40,8 +42,13 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
 
 ### Khi sửa `frame_utils.py`
 - Không import gì từ local project (models, constants, ui, shapes)
-- Public API: `detect_windows`, `cover_fit`, `compose_strip`, `load_image`,
-  `load_image_bounded`, `forget_cache`, `adjust_photo`
+- Public API: `detect_windows`, `cover_base`, `clamp_transform`, `compose_strip`,
+  `load_image`, `load_image_bounded`, `image_header_size`, `set_print_dpi`, `forget_cache`,
+  `adjust_photo`, `unique_path`, `read_json`, `write_json_atomic`, `JsonCorrupt`, `JsonUnreadable`
+- File JSON của người dùng (preset, meta): đọc bằng `read_json(..., backup_corrupt=True)`;
+  gặp `JsonUnreadable` (file bị khóa) thì **KHÔNG được ghi đè** file đó cho tới khi đọc lại được
+- `frames_cache.json` nằm trong git → `_save_cache` giữ đúng định dạng cũ (`indent=None`,
+  `ensure_ascii=True`) để không tạo diff lớn
 - Khi đổi logic detect/compose → xóa `frames_cache.json` để force re-detect
   (KHÔNG xóa `frames_meta.json` — đó là sửa tay + layout tag của người dùng)
 - `_EXPAND_FRAC = 0.05` — tăng kích thước vùng auto-detect thêm 5% (2.5% mỗi phía)
@@ -52,8 +59,21 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
   và editor helpers `translate()`, `handles()`, `move_handle()`, `from_bbox()`
 - Thêm Shape mới → đăng ký trong `Shape.from_dict()` và `RegionEditorCanvas._cls_for()`
 
+### Khi sửa `sheet_layout.py` (bố cục tờ A4)
+- Chỉ import `constants`, `shapes`, `frame_utils`; KHÔNG import `models`/`ui` (logic thuần)
+- Mọi đổi mm → px của tờ A4 đi qua `spec_windows()` (làm tròn TỪNG MÉP). KHÔNG tự tính ô ở UI.
+- `SheetSpec` là frozen dataclass: đổi bằng `spec.with_(...)`; preset có sẵn (`builtin`) không sửa/xóa.
+- Thêm field mới cho `SheetSpec` → sửa `to_dict`/`from_dict` (giá trị lạ phải bị chặn, không crash)
+  + `validate_spec` + form trong `ui/a4_layout_dialog.py`.
+- `a4_presets.json` là dữ liệu RIÊNG từng máy: KHÔNG commit (đã `.gitignore`), KHÔNG đưa vào
+  `release.py` / `updater.py`.
+- Ghi kho preset CHỈ qua `_mutate(fn)` (đọc lại file → sửa → `write_json_atomic`) — không ghi từ bản
+  cache `_store`, nếu không 2 cửa sổ app sẽ đè mất preset của nhau. Kiểm tra trùng tên trước khi lưu:
+  `refresh()` rồi `find_by_name` (so theo tên ĐÃ cắt `MAX_NAME`); preset có thể đã bị xóa ở cửa sổ khác
+  → `update/rename_user_spec` ném `KeyError`, UI phải bắt (lỗi không bắt trong slot PyQt6 = tắt app).
+
 ### Khi sửa `enhance.py` (làm nét AI)
-- Chỉ import `constants` + PyQt6.QtGui/QtCore; KHÔNG import `models`/`ui` (logic thuần)
+- Chỉ import `constants`, `frame_utils` + PyQt6.QtGui/QtCore; KHÔNG import `models`/`ui` (logic thuần)
 - Không chạy tiến trình ở đây — chạy nền + tiến độ thuộc `ui/enhance_runner.py` (QProcess)
 - Engine Real-ESRGAN là exe ngoài, KHÔNG commit vào git (`tools/` bị ignore) — xem AGENTS.md
 - Đổi cách xử lý ảnh ra (mức, kích thước) → nhớ đổi khóa trong `cache_path()` để không dùng nhầm cache cũ
@@ -63,12 +83,24 @@ Trước khi viết BẤT KỲ code mới nào (sửa lỗi hoặc thêm chức 
   Không tăng version thì máy khác KHÔNG thấy bản mới (so sánh theo số version).
 - Tên zip phải khớp `PhotoboothComposer*.zip`, exe trong zip tên `APP_EXE_NAME` — updater tìm theo đó.
 - Cài đặt chỉ được THÊM khung/mục meta chưa có; KHÔNG ghi đè `frames_meta.json`/khung của máy người dùng.
+- `a4_presets.json` không đóng gói, không cập nhật — preset của máy người dùng giữ nguyên.
 - `updater.py` chỉ dùng thư viện chuẩn + `constants`; mạng/ghi file chạy ở luồng nền (`ui/update_dialog.py`).
 
 ### Khi sửa `models.py`
-- Được import `constants`, `frame_utils`, `shapes`; KHÔNG import từ `ui/`
-- Đổi ảnh của ô: `Slot.set_photo(path)` (KHÔNG gán `slot.path =`); vẽ/xuất dùng `Slot.source_path()`
-- Mọi state thay đổi (`slot.zoom`, `slot.dx/dy`) phải gọi `canvas.clamp_slot()` sau đó
+- Được import `constants`, `frame_utils`, `shapes`, `sheet_layout`; KHÔNG import từ `ui/`
+- Đổi ảnh của ô: `Slot.set_photo(path)` (KHÔNG gán `slot.path =`); vẽ/xuất dùng `Slot.source_path()`;
+  đặt nhiều ảnh vào tờ dùng `assign_paths`
+- Mọi state thay đổi (`slot.zoom`, `slot.dx/dy`) phải gọi `canvas.clamp_slot()` sau đó (tờ không mở
+  trong editor: `models.clamp_slot_to_window`)
+- Đổi bố cục tờ A4 chỉ qua `retarget_sheet` / `apply_sheet_spec` (không mất ảnh); lưu trạng thái
+  hoàn tác bằng `snapshot_items(items, indices)` TRƯỚC khi đổi (chỉ các tờ trong phạm vi). Hoàn tác chỉ
+  hợp lệ khi chưa sửa gì sau đó → UI PHẢI xóa undo khi đặt/xóa ảnh, thêm/xóa tờ, hoặc chỉnh khung
+  cắt (`StripEditor.slotEdited`)
+- Kích thước ảnh dùng cho giới hạn / giải mã / hệ số phóng khi in lấy từ `photo_content_size`
+  (phần ảnh THẬT sau khi cắt viền trong suốt) — không dùng thẳng kích thước header của file
+- Tạo tờ từ danh sách ảnh: `make_sheets`; ô thừa khi bớt ô: `overflow_slots` (không tự đếm lại)
+- Ảnh từ ngoài (thả / dán / chọn file) chỉ được vào ô khi `is_readable_image` (đuôi + header đọc được);
+  `collect_image_paths` và `StripEditor.place_photos` đã lọc sẵn — đường mới phải đi qua 1 trong 2
 - Layout tag nằm cùng entry với `display_name`/`regions` trong `frames_meta.json`
 
 ### Khi sửa `ui/`
@@ -140,16 +172,28 @@ GREEN   = "#107c41"   # green — nút export
 | Thêm controls vào editor (slider, button…) | `ui/strip_editor.py` |
 | Thêm tương tác lên canvas (gesture, shortcut…) | `ui/strip_canvas.py` |
 | Màu nền xem trước canvas | `set_bg()` (StripCanvas + RegionEditorCanvas) — PHẢI gọi `_render()` |
-| Tên file xuất (chống ghi đè) | `helpers.unique_path` (single) · `BatchMode._next_ptb_index` (batch) |
+| Tên file xuất (chống ghi đè) | `helpers.unique_path` (single) · `batch_widgets.export_numbered` (Batch `PTB_<N>`, A4 `A4_<N>`) |
 | Xuất PDF A4 in màu (bố cục/size/DPI) | `ui/pdf_export.py` + `constants.PDF_*` |
 | Thêm nút vào toolbar ghép ảnh | `ui/single_mode.py` / `ui/batch_mode.py` |
 | Bộ lọc gallery theo loại khung | `ui/frame_gallery.py` → `_apply_filter`, `_set_layout_filter` |
 | Thêm loại frame vào gallery | `ui/frame_gallery.py` |
 | Thêm hằng số toàn cục | `constants.py` |
 | QSS dùng chung (button/combo/input) | `ui/helpers.py` → `btn_style/combo_style/line_edit_style` |
+| Bố cục tờ A4 (preset có sẵn, giới hạn, cảnh báo) | `sheet_layout.py` → `BUILTIN_SPECS`, `validate_spec` |
+| Đặt ảnh vào tờ / đổi bố cục / hoàn tác | `models.py` → `assign_paths`, `apply_sheet_spec`, `snapshot_items` |
+| Form kích thước ảnh A4 + xem trước + preset | `ui/a4_layout_dialog.py` |
+| Luồng Ghép ảnh bo góc (nhập/tổng quan/sửa/xuất) | `ui/a4_photo_mode.py` |
+| Kéo thả / dán ảnh (định dạng, thư mục, clipboard) | `ui/file_drop.py` + `models.collect_image_paths` + `constants.IMAGE_EXTS` |
+| Thả ảnh vào ô / Alt+kéo đổi chỗ | `ui/strip_canvas.py` (sự kiện) + `StripEditor.place_photos` |
 
 ### Widget / mixin tái sử dụng
 
-- `StripEditor` được dùng ở cả SingleMode và BatchMode. Thêm control vào `StripEditor` → tự động có ở cả hai mode.
+- `StripEditor` được dùng ở SingleMode, BatchMode và A4PhotoMode. Thêm control vào `StripEditor` → tự động có ở mọi mode.
+- `PhotoPool` (kho ảnh nhập + kéo thả/dán) dùng ở BatchMode và A4PhotoMode; `OverviewTile`/`OverviewHolder` cũng vậy.
+- `export_numbered()` (xuất `<prefix>_<N>` nối tiếp số + tiến trình + Hủy) dùng chung BatchMode và A4PhotoMode.
+- Lưới thumbnail ảnh (`PhotoGrid`, `PhotoTray`) dùng chung `PhotoDelegate` (ô vuông, ảnh giữ tỉ lệ) +
+  `fit_icon_grid()` — lưới ảnh mới dùng lại 2 thứ này, không tự tính gridSize/iconSize.
+- Kéo từ list/dải ảnh trong app: `QListWidget.setSupportedDragActions(CopyAction)` — override Python
+  `supportedDragActions()` KHÔNG có tác dụng; thiếu dòng này kéo ra Explorer/app khác có thể XÓA ảnh khỏi list.
 - `FrameGallery` được dùng ở cả 3 mode. Chip filter layout nằm trong `FrameGallery` → tự động có ở mọi nơi.
 - `ViewportZoomMixin` + `RegionEditMixin` dùng chung cho mọi canvas; `helpers.*` dùng chung toàn UI.

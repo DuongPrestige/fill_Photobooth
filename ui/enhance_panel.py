@@ -14,8 +14,9 @@ from PyQt6.QtCore import pyqtSignal
 
 import enhance
 from constants import ACCENT
+from models import slot_print_factor
 from ui.helpers import btn_style, combo_style
-from ui.enhance_runner import EnhanceQueue
+from ui.enhance_runner import EnhanceQueue, SKIPPED
 
 _OK, _WARN, _BAD = "#4caf50", "#f0b429", "#ff6b6b"
 
@@ -34,7 +35,6 @@ class EnhancePanel(QWidget):
         self.queue.allDone.connect(self._on_all_done)
         self.canvas.compareChanged.connect(self._sync_compare_btn)
         self._errors: list[str] = []
-        self._size_cache: dict[str, tuple[int, int] | None] = {}
         self._job_i = 0
         self._job_n = 1
 
@@ -126,19 +126,12 @@ class EnhancePanel(QWidget):
         return item.slots[idx], idx
 
     def _orig_size(self, path: str):
-        if path not in self._size_cache:
-            self._size_cache[path] = enhance.image_size(path)
-        return self._size_cache[path]
+        return enhance.image_size(path)          # frame_utils cache theo (đường dẫn, mtime)
 
     def slot_factor(self, idx: int) -> float | None:
-        """Hệ số ảnh GỐC bị phóng khi in trong ô idx (None nếu không đọc được)."""
-        item = self.canvas.item
-        s = item.slots[idx]
-        sz = self._orig_size(s.path) if s.path else None
-        if not sz:
-            return None
-        x0, y0, x1, y1 = item.windows[idx].bounds()
-        return enhance.upsample_factor(sz[0], sz[1], x1 - x0, y1 - y0, s.zoom, s.rotation)
+        """Hệ số ảnh GỐC bị phóng khi in trong ô idx (None nếu không đọc được).
+        Tờ A4 tính cả giới hạn giải mã khi xuất (models.slot_print_factor)."""
+        return slot_print_factor(self.canvas.item, idx)
 
     def refresh(self):
         """Cập nhật nhãn trạng thái + bật/tắt nút theo ô đang chọn."""
@@ -203,7 +196,9 @@ class EnhancePanel(QWidget):
             (todo if f is None or f > enhance.FACTOR_OK else enough).append(s)
         if not todo:
             if not enough:
-                QMessageBox.information(self, "Làm nét", "Mọi ảnh trên trang đã được làm nét.")
+                msg = ("Trang này chưa có ảnh nào." if item.filled() == 0
+                       else "Mọi ảnh trên trang đã được làm nét.")
+                QMessageBox.information(self, "Làm nét", msg)
                 return
             if QMessageBox.question(
                 self, "Làm nét cả trang",
@@ -283,8 +278,11 @@ class EnhancePanel(QWidget):
     def _on_slot_failed(self, slot, msg: str):
         idx = self._slot_index(slot)
         if idx >= 0:
-            self.canvas.set_busy(idx, None)
-        if msg != "Đã hủy":
+            if msg == SKIPPED and any(s is slot for s in self.queue.pending_slots()):
+                self.canvas.set_busy(idx, -1)   # ảnh mới của ô vẫn đang chờ làm nét
+            else:
+                self.canvas.set_busy(idx, None)
+        if msg not in ("Đã hủy", SKIPPED):
             self._errors.append(f"Ô {idx + 1}: {msg}" if idx >= 0 else msg)
 
     def _on_all_done(self, ok: int, fail: int, cancelled: bool):
